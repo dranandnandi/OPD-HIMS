@@ -109,7 +109,7 @@ const SendMessageModal: React.FC<SendMessageModalProps> = ({
     }
 
     try {
-      const status = await whatsappApi.getStatus({}, {
+      const status = await whatsappApi.getSenderStatus({
         userId: user.id,
         clinicId: user.clinicId
       });

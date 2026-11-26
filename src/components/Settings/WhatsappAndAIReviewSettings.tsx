@@ -67,7 +67,11 @@ const WhatsappAndAIReviewSettings: React.FC = () => {
         enableAiThankYou: formData.enableAiThankYou,
         enableGmbLinkOnly: formData.enableGmbLinkOnly,
         gmbLink: formData.gmbLink,
-        whatsappSharedSessionUserId: formData.shareWhatsAppSession ? user.id : undefined
+        // Keep the existing shared sender when sharing stays on, so another
+        // user saving this page does not silently take it over; null turns it off.
+        whatsappSharedSessionUserId: formData.shareWhatsAppSession
+          ? (settings.whatsappSharedSessionUserId || user.id)
+          : null
       });
       setSettings(updatedSettings);
       alert('WhatsApp and AI Review settings saved successfully!');

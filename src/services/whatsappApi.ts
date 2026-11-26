@@ -1,4 +1,5 @@
 import type { Bill, Patient } from '../types';
+import { resolveWhatsAppUserId } from './clinicSettingsService';
 
 export type WhatsAppApiMode = 'netlify-functions' | 'direct';
 
@@ -138,24 +139,32 @@ export class WhatsAppAPI {
     return this.post<WhatsAppQrResponse>(FUNCTION_MAP.qr, body, context);
   }
 
+  /**
+   * Status of the session this user's messages will actually go out through:
+   * the clinic's shared session when one is set, otherwise the user's own.
+   */
+  async getSenderStatus(context?: WhatsAppContextInput) {
+    return this.post<WhatsAppStatusResponse>(FUNCTION_MAP.status, {}, await this.senderContext(context));
+  }
+
   async sendMessage(payload: WhatsAppSendMessageInput, context?: WhatsAppContextInput) {
-    return this.post(FUNCTION_MAP.sendMessage, payload as unknown as JsonRecord, context);
+    return this.post(FUNCTION_MAP.sendMessage, payload as unknown as JsonRecord, await this.senderContext(context));
   }
 
   async sendDocument(payload: WhatsAppSendDocumentInput, context?: WhatsAppContextInput) {
-    return this.post(FUNCTION_MAP.sendDocument, payload as unknown as JsonRecord, context);
+    return this.post(FUNCTION_MAP.sendDocument, payload as unknown as JsonRecord, await this.senderContext(context));
   }
 
   async sendFileUrl(payload: WhatsAppSendFileUrlInput, context?: WhatsAppContextInput) {
-    return this.post(FUNCTION_MAP.sendFileUrl, payload as unknown as JsonRecord, context);
+    return this.post(FUNCTION_MAP.sendFileUrl, payload as unknown as JsonRecord, await this.senderContext(context));
   }
 
   async sendReport(payload: WhatsAppSendReportInput, context?: WhatsAppContextInput) {
-    return this.post(FUNCTION_MAP.sendReport, payload as unknown as JsonRecord, context);
+    return this.post(FUNCTION_MAP.sendReport, payload as unknown as JsonRecord, await this.senderContext(context));
   }
 
   async sendReportUrl(payload: { phone: string; reportUrl: string; caption?: string }, context?: WhatsAppContextInput) {
-    return this.post(FUNCTION_MAP.sendReportUrl, payload as unknown as JsonRecord, context);
+    return this.post(FUNCTION_MAP.sendReportUrl, payload as unknown as JsonRecord, await this.senderContext(context));
   }
 
   async sendBillPdf(payload: { 
@@ -192,7 +201,15 @@ export class WhatsAppAPI {
       phoneNumber: phoneNumber,
       ...rest
     };
-    return this.post(FUNCTION_MAP.sendBillPdf, transformedPayload as unknown as JsonRecord, context);
+    return this.post(FUNCTION_MAP.sendBillPdf, transformedPayload as unknown as JsonRecord, await this.senderContext(context));
+  }
+
+  // Every send goes out as the clinic's shared WhatsApp user when one is set,
+  // whoever clicked. Connect/QR/disconnect deliberately do not use this.
+  private async senderContext(context?: WhatsAppContextInput): Promise<WhatsAppContextInput | undefined> {
+    const clinicId = context?.clinicId || context?.labId;
+    if (!context?.userId || !clinicId) return context;
+    return { ...context, userId: await resolveWhatsAppUserId(context.userId, clinicId) };
   }
 
   async syncUser(payload: { user: JsonRecord }, context?: WhatsAppContextInput) {

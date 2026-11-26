@@ -1,5 +1,7 @@
 import { supabase } from '../lib/supabase';
 import { getCurrentProfile } from './profileService';
+import { accountingLineAmounts, allAccountingRows } from '../utils/accounting';
+import { round2 } from '../utils/gst';
 
 /**
  * Income break-up across OPD and IPD.
@@ -122,6 +124,7 @@ export interface IncomeBreakup {
     ipdBillPayments: number;
     ipdDeposits: number;
     refundsPaidOut: number;
+    nonCashAdjustments: number;
     net: number;
     byMethod: MethodRow[];
   };
@@ -152,6 +155,8 @@ const rangeBounds = (from: Date, to: Date): { fromISO: string; toISO: string } =
 };
 
 const num = (value: unknown): number => Number(value) || 0;
+const roundRecord = <T extends object>(row: T): T => Object.fromEntries(Object.entries(row)
+  .map(([key, value]) => [key, typeof value === 'number' ? round2(value) : value])) as T;
 
 /** Embedded to-one relations come back as an object, or an array when
  *  PostgREST cannot prove the relationship is to-one. Accept either. */
@@ -196,6 +201,10 @@ export const incomeService = {
     const clinicId = profile.clinicId;
     const { fromISO, toISO } = rangeBounds(from, to);
     const db = supabase as any;
+    const readAll = async (query: any) => {
+      const ordered = query.order('id');
+      return { data: await allAccountingRows(() => ordered), error: null };
+    };
 
     const ipdBillFilter = (query: any) =>
       query
@@ -216,18 +225,19 @@ export const incomeService = {
       supersededResult,
       cancelledResult,
     ] = await Promise.all([
-      db
+      readAll(db
         .from('bills')
         .select(`
-          id, bill_date, total_amount, total_refunded_amount,
+          id, bill_date, bill_type, total_amount, total_refunded_amount, round_off,
           visits ( doctor_id ),
-          bill_items ( item_type, quantity, billed_quantity, unit_price, total_price )
+          bill_items ( item_type, quantity, billed_quantity, unit_price, total_price, discount, discount_type, overall_discount_amount, tax, gst_rate, taxable_amount, cgst_amount, sgst_amount, igst_amount )
         `)
         .eq('clinic_id', clinicId)
+        .neq('status', 'cancelled')
         .gte('bill_date', fromISO)
-        .lt('bill_date', toISO),
+        .lt('bill_date', toISO)),
 
-      ipdBillFilter(
+      readAll(ipdBillFilter(
         db.from('ipd_bills').select(`
           id, bill_datetime, net_total, gross_total, discount_total,
           payer_expected, patient_payable,
@@ -235,37 +245,38 @@ export const incomeService = {
         `)
       )
         .gte('bill_datetime', fromISO)
-        .lt('bill_datetime', toISO),
+        .lt('bill_datetime', toISO)),
 
-      db
+      readAll(db
         .from('payment_records')
         .select('amount, payment_method, record_type')
         .eq('clinic_id', clinicId)
         .gte('payment_date', fromISO)
-        .lt('payment_date', toISO),
+        .lt('payment_date', toISO)),
 
-      db
+      readAll(db
         .from('ipd_payments')
         .select('amount, payment_method, record_type')
         .eq('clinic_id', clinicId)
         .gte('received_at', fromISO)
-        .lt('received_at', toISO),
+        .lt('received_at', toISO)),
 
-      db
+      readAll(db
         .from('ipd_deposits')
         .select('amount, payment_method, entry_type')
         .eq('clinic_id', clinicId)
         .in('entry_type', ['deposit', 'refund'])
         .gte('received_at', fromISO)
-        .lt('received_at', toISO),
+        .lt('received_at', toISO)),
 
-      db
+      readAll(db
         .from('bills')
         .select('balance_amount')
         .eq('clinic_id', clinicId)
-        .gt('balance_amount', 0),
+        .neq('status', 'cancelled')
+        .gt('balance_amount', 0)),
 
-      ipdBillFilter(db.from('ipd_bills').select('balance_amount')).gt('balance_amount', 0),
+      readAll(ipdBillFilter(db.from('ipd_bills').select('balance_amount')).gt('balance_amount', 0)),
 
       db
         .from('ipd_bills')
@@ -292,7 +303,8 @@ export const incomeService = {
         .lt('bill_datetime', toISO),
     ]);
 
-    for (const result of [opdResult, ipdResult, opdReceiptResult, ipdPaymentResult, ipdDepositResult]) {
+    for (const result of [opdResult, ipdResult, opdReceiptResult, ipdPaymentResult, ipdDepositResult,
+      opdOutstandingResult, ipdOutstandingResult, provisionalResult, supersededResult, cancelledResult]) {
       if (result.error) throw new Error(`Income break-up query failed: ${result.error.message}`);
     }
 
@@ -315,8 +327,8 @@ export const incomeService = {
     };
 
     // ---- OPD billed ---------------------------------------------------------
-    // bill_items.discount is a PERCENT and total_price is already net of it, so
-    // the discount amount is recovered as gross - net rather than read directly.
+    // OPD discount stores either a percent or rupee input. total_price is already
+    // net of it, so recover the applied amount from gross - net in either mode.
     let opdGross = 0;
     let opdDiscount = 0;
     let opdNet = 0;
@@ -328,12 +340,13 @@ export const incomeService = {
       const doctorId = one(bill.visits)?.doctor_id || null;
 
       for (const item of bill.bill_items || []) {
-        const net = num(item.total_price);
+        const amounts = accountingLineAmounts(item, bill.bill_type === 'pharmacy');
+        const net = amounts.billed;
         // unit_price is per BILLED unit on a pharmacy line (per tablet when a
         // strip was broken), so the quantity that goes with it is the billed
         // one. Old rows have no billed quantity and fall back unchanged.
-        const gross = num(item.billed_quantity ?? item.quantity) * num(item.unit_price);
-        const discount = Math.max(0, gross - net);
+        const gross = amounts.grossInclusive;
+        const discount = amounts.discountInclusive;
         const code = OPD_TYPE_TO_HEAD[String(item.item_type || 'other')] || 'MISC';
 
         const head = headOf(code);
@@ -346,6 +359,14 @@ export const incomeService = {
         opdNet += net;
 
         if (doctorId) doctorOf(doctorId).opd += net;
+      }
+      // Round off belongs in the bill reconciliation, not in discounts.
+      const roundOff = num(bill.round_off);
+      if (roundOff) {
+        const head = headOf(bill.bill_type === 'pharmacy' ? 'PHARM' : 'MISC');
+        head.opdGross += roundOff; head.opdNet += roundOff;
+        opdGross += roundOff; opdNet += roundOff;
+        if (doctorId) doctorOf(doctorId).opd += roundOff;
       }
     }
 
@@ -384,10 +405,11 @@ export const incomeService = {
     const doctorIds = Array.from(doctors.keys());
     const doctorNames = new Map<string, string>();
     if (doctorIds.length > 0) {
-      const { data: profiles } = await db
+      const { data: profiles } = await readAll(db
         .from('profiles')
         .select('id, name')
-        .in('id', doctorIds);
+        .eq('clinic_id', clinicId)
+        .in('id', doctorIds));
       for (const row of (profiles as any[]) || []) {
         doctorNames.set(row.id, row.name);
       }
@@ -404,8 +426,10 @@ export const incomeService = {
     let ipdBillPayments = 0;
     let ipdDeposits = 0;
     let refundsPaidOut = 0;
+    let nonCashAdjustments = 0;
 
     for (const row of (opdReceiptResult.data as any[]) || []) {
+      if (row.record_type === 'adjustment') { nonCashAdjustments += num(row.amount); continue; }
       const isRefund = row.record_type === 'refund';
       const amount = isRefund ? -num(row.amount) : num(row.amount);
       if (isRefund) refundsPaidOut += amount;
@@ -440,8 +464,8 @@ export const incomeService = {
         return {
           code: head.code,
           label: head.label,
-          ...totals,
-          net: totals.opdNet + totals.ipdNet,
+          ...roundRecord(totals),
+          net: round2(totals.opdNet + totals.ipdNet),
         };
       })
       .filter((row) => row.opdGross !== 0 || row.ipdGross !== 0);
@@ -450,16 +474,16 @@ export const incomeService = {
       .map(([doctorId, totals]) => ({
         doctorId,
         doctorName: doctorNames.get(doctorId) || 'Unattributed',
-        opd: totals.opd,
-        ipd: totals.ipd,
-        total: totals.opd + totals.ipd,
+        opd: round2(totals.opd),
+        ipd: round2(totals.ipd),
+        total: round2(totals.opd + totals.ipd),
       }))
       .sort((a, b) => b.total - a.total);
 
     return {
       from,
       to,
-      billed: {
+      billed: roundRecord({
         opdGross,
         opdDiscount,
         opdNet,
@@ -469,26 +493,29 @@ export const incomeService = {
         gross: opdGross + ipdGross,
         discount: opdDiscount + ipdDiscount,
         net: opdNet + ipdNet,
-      },
-      refunds: { opd: opdRefunds, ipd: 0, total: opdRefunds },
+      }),
+      refunds: roundRecord({ opd: opdRefunds, ipd: 0, total: opdRefunds }),
       received: {
+        ...roundRecord({
         opdBillPayments,
         ipdBillPayments,
         ipdDeposits,
         refundsPaidOut,
+        nonCashAdjustments,
         net: opdBillPayments + ipdBillPayments + ipdDeposits + refundsPaidOut,
+        }),
         byMethod: Array.from(byMethod.entries())
-          .map(([method, amount]) => ({ method, amount }))
+          .map(([method, amount]) => ({ method, amount: round2(amount) }))
           .sort((a, b) => b.amount - a.amount),
       },
-      outstanding: {
+      outstanding: roundRecord({
         opd: opdOutstanding,
         ipd: ipdOutstanding,
         total: opdOutstanding + ipdOutstanding,
-      },
+      }),
       heads: headRows,
       doctors: doctorRows,
-      payerSplit: { payerExpected, patientPayable },
+      payerSplit: roundRecord({ payerExpected, patientPayable }),
       excluded: {
         provisional: provisionalResult.count || 0,
         superseded: supersededResult.count || 0,

@@ -40,6 +40,8 @@ export interface Patient {
   blood_group?: string;
   allergies?: string[];
   referred_by?: string;
+  /** Notes carried over from the clinic's pre-app register (e.g. old diagnosis). */
+  old_record_notes?: string | null;
   createdAt: Date;
   lastVisit?: Date;
   // ABHA (Ayushman Bharat Health Account) fields — ABDM compliance
@@ -426,6 +428,9 @@ export interface Bill {
   printPdfUrl?: string; // URL to grayscale print version for letterhead
   /** 'opd' (default consultation bill), 'pharmacy' (GST tax invoice), 'ipd' */
   billType?: BillType;
+  overallDiscountType?: 'percent' | 'amount';
+  overallDiscountValue?: number;
+  overallDiscountAmount?: number;
   taxableAmount?: number;
   discountAmount?: number;
   cgstAmount?: number;
@@ -542,6 +547,10 @@ export interface BillItem {
   unitPrice: number;
   totalPrice: number;
   discount?: number;
+  /** OPD: discount is the selected value. Pharmacy: discount is always rupees. */
+  discountType?: 'percent' | 'amount';
+  /** Share of the overall discount, already included in totalPrice. */
+  overallDiscountAmount?: number;
   /** Explicit customer sale percentage; absent on legacy amount-only invoices. */
   saleDiscountPercent?: number;
   tax?: number;
@@ -733,7 +742,7 @@ export interface ClinicSetting {
   enableGmbLinkOnly?: boolean;
   gmbLink?: string;
   // WhatsApp Shared Session
-  whatsappSharedSessionUserId?: string;
+  whatsappSharedSessionUserId?: string | null; // null = sharing switched off
   // Subscription tier
   clinicTier?: 'basic' | 'silver' | 'gold';
   // IPD module access (platform-managed, like clinicTier)
@@ -1098,6 +1107,54 @@ export interface PharmacyDebitNote {
   createdAt: Date;
   supplier?: Supplier;
   items?: PharmacyDebitNoteItem[];
+}
+
+/** One medicine on a customer return (credit note against a pharmacy invoice). */
+export interface PharmacySaleReturnItem {
+  id: string;
+  billItemId: string;
+  medicineId: string;
+  itemName: string;
+  batchNumber?: string;
+  /** Stocked units put back (or written off when not restocked). */
+  quantity: number;
+  /** As invoiced: tablets on a loose sale, packs otherwise. */
+  billedQuantity: number;
+  billedUnit?: string;
+  restocked: boolean;
+  hsnCode?: string;
+  gstRate: number;
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  lineTotal: number;
+}
+
+export interface PharmacySaleReturn {
+  id: string;
+  billId: string;
+  billNumber?: string;
+  patientName?: string;
+  patientPhone?: string;
+  returnNumber: string;
+  /** yyyy-mm-dd, clinic-local. */
+  returnDate: string;
+  reason: string;
+  taxableAmount: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  igstAmount: number;
+  roundOff: number;
+  totalAmount: number;
+  /** Part of the credit note set against the invoice's unpaid balance. */
+  creditApplied: number;
+  /** Part owed back to the customer in money. */
+  refundDue: number;
+  refundMethod?: RefundRequest['refundMethod'];
+  refundStatus?: RefundRequest['status'];
+  createdAt: Date;
+  items: PharmacySaleReturnItem[];
 }
 
 // --- GST report rows (from the gst_* SQL functions) ---

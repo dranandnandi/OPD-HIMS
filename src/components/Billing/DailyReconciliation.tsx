@@ -43,8 +43,8 @@ const DailyReconciliation: React.FC = () => {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     }).format(amount);
   };
 
@@ -148,7 +148,7 @@ const DailyReconciliation: React.FC = () => {
         {/* Header */}
         <div className="mb-6">
           <h1 className="text-3xl font-bold text-gray-900 mb-2">Daily Collection Report</h1>
-          <p className="text-gray-600">Track daily payment collections across all payment methods</p>
+          <p className="text-gray-600">OPD and pharmacy cash collections across all payment methods, net of refunds. Noncash adjustments are excluded.</p>
         </div>
 
         {/* Date Selection */}

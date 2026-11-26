@@ -4,6 +4,7 @@ import { X, Calendar, User, FileText, Pill, TestTube, CreditCard, Activity, Chec
 import { Visit, Bill } from '../../types';
 import { supabase } from '../../lib/supabaseClient';
 import { visitService } from '../../services/visitService';
+import { resolveWhatsAppUserId } from '../../services/clinicSettingsService';
 import { getVisitTypeLabel } from '../../utils/visitTypes';
 import { billingService } from '../../services/billingService';
 import { useAuth } from '../Auth/useAuth';
@@ -673,7 +674,7 @@ const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({ visitId, onClose 
           phoneNumber: normalizePhoneNumber(currentVisit.patient?.phone || ''), // Normalized: removes leading 0, will auto-add +91
           fileUrl: pdfUrl,
           caption: message,
-          userId: user.id,
+          userId: await resolveWhatsAppUserId(user.id, user.clinic.id),
           clinicId: user.clinic.id,
           fileName: `Prescription_${currentVisit.patient?.name.replace(/\s+/g, '_')}_${format(currentVisit.date, 'dd-MM-yyyy')}.pdf`,
           patientName: currentVisit.patient?.name,
@@ -760,7 +761,7 @@ const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({ visitId, onClose 
           phoneNumber: normalizePhoneNumber(visit.patient.phone), // Normalized: removes leading 0, will auto-add +91
           fileUrl: pdfUrl,
           caption: message,
-          userId: user.id,
+          userId: await resolveWhatsAppUserId(user.id, user.clinic.id),
           email: user.email,
           clinicId: user.clinic.id,
           fileName: `Invoice_${bill.billNumber}_${visit.patient.name.replace(/\s+/g, '_')}.pdf`,

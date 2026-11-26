@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { getCurrentProfile } from './profileService';
 import type { DatabasePaymentRecord } from '../lib/supabaseClient';
+import { allAccountingRows } from '../utils/accounting';
 
 // Convert database payment record to app payment record type
 const convertDatabasePaymentRecord = (dbPayment: DatabasePaymentRecord, receivedByProfile?: Profile): PaymentRecord => ({
@@ -47,7 +48,7 @@ const localDayBounds = (date: Date): { fromISO: string; toISO: string } => {
 
 /** Refunds are money leaving the counter, so they carry a negative sign. */
 const signedAmount = (row: { amount: number | string; record_type?: PaymentRecordType }): number =>
-  row.record_type === 'refund' ? -(Number(row.amount) || 0) : (Number(row.amount) || 0);
+  row.record_type === 'adjustment' ? 0 : row.record_type === 'refund' ? -(Number(row.amount) || 0) : (Number(row.amount) || 0);
 
 /**
  * PostgREST returns an embedded to-one relation as an object, but as an array
@@ -69,6 +70,7 @@ const summariseCollections = (date: Date, rows: any[]): DailyPaymentSummary => {
   let refundCount = 0;
 
   for (const row of rows) {
+    if (row.record_type === 'adjustment') continue;
     const isRefund = row.record_type === 'refund';
     const amount = signedAmount(row);
     const method = String(row.payment_method || 'unknown');
@@ -357,17 +359,13 @@ export const paymentService = {
     const { fromISO, toISO } = localDayBounds(date);
 
     try {
-      const { data: rows, error } = await supabase
+      const rows = await allAccountingRows(() => supabase!
         .from('payment_records')
         .select('id, amount, payment_method, record_type, received_by, payment_date, profiles:received_by (id, name)')
         .eq('clinic_id', profile.clinicId)
         .gte('payment_date', fromISO)
         .lt('payment_date', toISO)
-        .order('payment_date', { ascending: true });
-
-      if (error) {
-        throw new Error(`Failed to fetch daily summary: ${error.message}`);
-      }
+        .order('id'));
 
       return summariseCollections(date, (rows as any[]) || []);
     } catch (error) {
@@ -398,16 +396,12 @@ export const paymentService = {
       const endOfDay = new Date(endDate);
       endOfDay.setHours(23, 59, 59, 999);
 
-      const { data: payments, error } = await supabase
+      const payments = await allAccountingRows(() => supabase!
         .from('payment_records')
         .select('payment_method, amount, payment_date, record_type')
         .gte('payment_date', startOfDay.toISOString())
         .lte('payment_date', endOfDay.toISOString())
-        .eq('clinic_id', profile.clinicId);
-
-      if (error) {
-        throw new Error(`Failed to fetch payment range: ${error.message}`);
-      }
+        .eq('clinic_id', profile.clinicId).order('id'));
 
       const methodTotals: { [key: string]: number } = {
         cash: 0,
@@ -425,6 +419,7 @@ export const paymentService = {
       // Refunds are signed negative so the range total is net, matching the
       // daily summaries returned alongside it.
       payments?.forEach((payment: any) => {
+        if (payment.record_type === 'adjustment') return;
         const amount = signedAmount(payment);
         totalAmount += amount;
         if (payment.record_type !== 'refund') {
@@ -478,7 +473,7 @@ export const paymentService = {
     const { fromISO, toISO } = localDayBounds(date);
 
     try {
-      const { data: paymentData, error: paymentError } = await supabase
+      const paymentData = await allAccountingRows(() => supabase!
         .from('payment_records')
         .select(`
           *,
@@ -491,20 +486,17 @@ export const paymentService = {
         .eq('clinic_id', profile.clinicId)
         .gte('payment_date', fromISO)
         .lt('payment_date', toISO)
-        .order('payment_date', { ascending: false });
+        .order('id'));
 
-      if (paymentError) throw paymentError;
-
-      const rows = (paymentData as any[]) || [];
+      const rows = ((paymentData as any[]) || []).filter(row => row.record_type !== 'adjustment');
 
       // Outstanding is a position, not a flow: it is as at now, not for the day.
-      const { data: outstandingData, error: outstandingError } = await supabase
+      const outstandingData = await allAccountingRows(() => supabase!
         .from('bills')
         .select('balance_amount')
         .eq('clinic_id', profile.clinicId)
-        .gt('balance_amount', 0);
-
-      if (outstandingError) throw outstandingError;
+        .neq('status', 'cancelled')
+        .gt('balance_amount', 0).order('id'));
 
       const summary = summariseCollections(date, rows);
       const outstandingBalance = outstandingData?.reduce(
@@ -535,7 +527,7 @@ export const paymentService = {
       const seenBills = new Set<string>();
       for (const payment of rows) {
         const bill = payment.bills;
-        if (!bill || seenBills.has(bill.id)) continue;
+        if (!bill || bill.status === 'cancelled' || seenBills.has(bill.id)) continue;
         seenBills.add(bill.id);
 
         for (const item of bill.bill_items || []) {

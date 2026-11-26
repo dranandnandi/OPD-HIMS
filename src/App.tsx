@@ -32,6 +32,7 @@ import BillingDashboard from './components/Billing/BillingDashboard';
 import DailyReconciliation from './components/Billing/DailyReconciliation';
 import RefundQueue from './components/Billing/RefundQueue';
 import IncomeBreakup from './components/Reports/IncomeBreakup';
+import OpdServiceAccounts from './components/Reports/OpdServiceAccounts';
 
 // Pharmacy
 import PharmacyDashboard from './components/Pharmacy/PharmacyDashboard';
@@ -520,6 +521,16 @@ const AppContent: React.FC = () => {
           <AppLayout>
             <ModuleRoute perm="opd_billing">
               <RefundQueue />
+            </ModuleRoute>
+          </AppLayout>
+        </ProtectedRoute>
+      } />
+
+      <Route path="/billing/services" element={
+        <ProtectedRoute>
+          <AppLayout>
+            <ModuleRoute perm="analytics">
+              <OpdServiceAccounts />
             </ModuleRoute>
           </AppLayout>
         </ProtectedRoute>

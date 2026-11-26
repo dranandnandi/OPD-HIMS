@@ -385,6 +385,7 @@ const buildPharmacyInvoiceHtml = (args: {
   const sgst = Number(bill.sgstAmount) || 0;
   const igst = Number(bill.igstAmount) || 0;
   const discount = Number(bill.discountAmount) || 0;
+  const overallDiscount = Number(bill.overallDiscountAmount) || 0;
   const roundOff = Number(bill.roundOff) || 0;
   const grand = Number(bill.totalAmount) || 0;
   const patientNumber = patient?.patientNumber || patient?.patient_number;
@@ -398,13 +399,13 @@ const buildPharmacyInvoiceHtml = (args: {
       <td class="c">${fmtExpiry(item.expiryDate)}</td>
       <td class="c">${fmtQty(item)}</td>
       <td class="r">${fmtMoney(item.unitPrice ?? item.mrp)}${packNote(item)}</td>
-      <td class="r">${Number(item.discount) ? fmtMoney(item.discount) : '-'}</td>
+      <td class="r">${Number(item.discount || 0) - Number(item.overallDiscountAmount || 0) > 0 ? fmtMoney(Number(item.discount) - Number(item.overallDiscountAmount || 0)) : '-'}</td>
       <td class="r">${fmtMoney(item.taxableAmount)}</td>
       ${composition ? '' : interstate
         ? `<td class="c">${Number(item.gstRate) || 0}%</td><td class="r">${fmtMoney(item.igstAmount)}</td>`
         : `<td class="c">${(Number(item.gstRate) || 0) / 2}%</td><td class="r">${fmtMoney(item.cgstAmount)}</td>
            <td class="c">${(Number(item.gstRate) || 0) / 2}%</td><td class="r">${fmtMoney(item.sgstAmount)}</td>`}
-      <td class="r b">${fmtMoney(item.totalPrice)}</td>
+      <td class="r b">${fmtMoney(Number(item.totalPrice) + Number(item.overallDiscountAmount || 0))}</td>
     </tr>`).join('');
 
   const taxHead = composition ? '' : interstate
@@ -509,7 +510,8 @@ const buildPharmacyInvoiceHtml = (args: {
       <p class="note">Goods once sold will not be taken back without the original invoice. Medicines are dispensed against a valid prescription where required.</p>
     </div>
     <div class="totals">
-      ${discount > 0 ? `<div><span>Discount</span><span>- ${fmtMoney(discount)}</span></div>` : ''}
+      ${discount - overallDiscount > 0 ? `<div><span>Item discounts</span><span>- ${fmtMoney(discount - overallDiscount)}</span></div>` : ''}
+      ${overallDiscount > 0 ? `<div><span>Subtotal after item discounts</span><span>${fmtMoney(grand - roundOff + overallDiscount)}</span></div><div><span>Overall discount</span><span>- ${fmtMoney(overallDiscount)}</span></div>` : ''}
       <div><span>Taxable value</span><span>${fmtMoney(taxable)}</span></div>
       ${composition ? '' : interstate
         ? `<div><span>IGST</span><span>${fmtMoney(igst)}</span></div>`
@@ -922,7 +924,7 @@ serve(async (req) => {
                 <th>Type</th>
                 <th>Qty</th>
                 <th>Unit Price (₹)</th>
-                <th>Disc (%)</th>
+                <th>Discount</th>
                 <th>Tax (%)</th>
                 <th>Total (₹)</th>
               </tr>
@@ -935,15 +937,16 @@ serve(async (req) => {
                   <td style="text-transform: capitalize;">${item.itemType}</td>
                   <td style="text-align: center;">${item.quantity}</td>
                   <td style="text-align: right;">${item.unitPrice.toFixed(2)}</td>
-                  <td style="text-align: center;">${item.discount ? item.discount + '%' : '-'}</td>
+                  <td style="text-align: center;">${item.discount ? (item.discountType === 'amount' ? '₹' + Number(item.discount).toFixed(2) : item.discount + '%') : '-'}</td>
                   <td style="text-align: center;">${item.tax ? item.tax + '%' : '-'}</td>
-                  <td style="text-align: right;">${item.totalPrice.toFixed(2)}</td>
+                  <td style="text-align: right;">${(Number(item.totalPrice) + Number(item.overallDiscountAmount || 0)).toFixed(2)}</td>
                 </tr>
               `).join('')}
             </tbody>
           </table>
 
           <div class="summary">
+            ${Number(bill.overallDiscountAmount) > 0 ? `<div><span>Subtotal after item discounts:</span><span>₹${(Number(bill.totalAmount) + Number(bill.overallDiscountAmount)).toFixed(2)}</span></div><div><span>Overall discount:</span><span>- ₹${Number(bill.overallDiscountAmount).toFixed(2)}</span></div>` : ''}
             <div><span>Total Amount:</span> <span>₹${bill.totalAmount.toFixed(2)}</span></div>
             <div><span>Paid Amount:</span> <span style="color: #28a745;">₹${bill.paidAmount.toFixed(2)}</span></div>
             <div class="total"><span>Balance Due:</span> <span style="color: ${bill.balanceAmount > 0 ? '#dc3545' : '#28a745'};">₹${bill.balanceAmount.toFixed(2)}</span></div>

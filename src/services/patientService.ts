@@ -95,21 +95,34 @@ export const patientService = {
     }
 
     try {
-      const { data, error } = await supabase!
-        .from('patients')
-        .select('*')
-        .eq('clinic_id', profile.clinicId)
-        .eq('is_hidden', false)
-        .order('created_at', { ascending: false });
+      // The API returns at most 1000 rows per request, so a clinic with a
+      // larger register (e.g. after importing its old patient list) must be
+      // read page by page or everyone beyond the newest 1000 silently vanishes.
+      // `id` breaks created_at ties so pages never overlap or skip a row.
+      const pageSize = 1000;
+      const allPatients: Patient[] = [];
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await supabase!
+          .from('patients')
+          .select('*')
+          .eq('clinic_id', profile.clinicId)
+          .eq('is_hidden', false)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, from + pageSize - 1);
 
-      if (error) {
-        if (import.meta.env.DEV) {
-          console.error('Error fetching patients:', error);
+        if (error) {
+          if (import.meta.env.DEV) {
+            console.error('Error fetching patients:', error);
+          }
+          throw new Error(`Failed to fetch patients: ${error.message}`);
         }
-        throw new Error(`Failed to fetch patients: ${error.message}`);
+
+        allPatients.push(...((data || []) as Patient[]));
+        if (!data || data.length < pageSize) break;
       }
 
-      return data || [];
+      return allPatients;
     } catch (error) {
       if (import.meta.env.DEV) {
         console.error('Error fetching patients:', error);

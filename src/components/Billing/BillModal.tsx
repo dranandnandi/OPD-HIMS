@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { X, Plus, Trash2, Calculator, Search, User, Download, RotateCcw, Eye, RefreshCw, MessageCircle, Printer } from 'lucide-react';
 import { Patient, BillItem, Profile, Visit, RefundRequest, AppointmentType, Appointment, ClinicSetting, PaymentRecord } from '../../types';
 import { getCurrentProfile } from '../../services/profileService';
+import { resolveWhatsAppUserId } from '../../services/clinicSettingsService';
 import { billingService } from '../../services/billingService';
 import { paymentService } from '../../services/paymentService';
 import { patientService } from '../../services/patientService';
@@ -19,6 +20,8 @@ import { refundService } from '../../services/refundService';
 import RefundRequestModal from './RefundRequestModal';
 import PatientModal from '../Patients/PatientModal';
 import { format } from 'date-fns';
+import { calculateBillLine, savedPharmacyBillPricing } from '../../utils/billDiscount';
+import { applyOverallDiscount } from '../../utils/overallDiscount';
 
 interface BillModalProps {
   bill?: any | null;
@@ -44,6 +47,7 @@ const BillModal: React.FC<BillModalProps> = ({
   patients: patientsProp
 }) => {
   const { user } = useAuth();
+  const isPharmacyBill = bill?.billType === 'pharmacy';
 
   // Ref to prevent double-clicking save button
   const isSavingRef = useRef(false);
@@ -175,6 +179,16 @@ const BillModal: React.FC<BillModalProps> = ({
   });
 
   const [billItems, setBillItems] = useState<Omit<BillItem, 'id' | 'billId' | 'createdAt'>[]>([]);
+  const [overallDiscountType, setOverallDiscountType] = useState<'amount' | 'percent'>('amount');
+  const [overallDiscountValue, setOverallDiscountValue] = useState(0);
+  const overallBill = useMemo(() => isPharmacyBill ? savedPharmacyBillPricing(bill, billItems) : applyOverallDiscount(billItems.map(item => ({ ...calculateBillLine(item), gstRate: item.tax || 0 })), {
+    overallDiscountType, overallDiscountValue,
+  }), [bill, isPharmacyBill, billItems, overallDiscountType, overallDiscountValue]);
+  const pricedBillItems = billItems.map((item, index) => ({ ...item,
+    totalPrice: overallBill.lines[index].total,
+    overallDiscountAmount: overallBill.lines[index].overallDiscountAmount,
+  }));
+
 
   // Load all initial data when modal opens
   useEffect(() => {
@@ -256,7 +270,7 @@ const BillModal: React.FC<BillModalProps> = ({
   // Auto-calculate totals when bill items change
   useEffect(() => {
     calculateTotals();
-  }, [billItems]);
+  }, [overallBill.total]);
 
   const loadInitialData = async () => {
     try {
@@ -348,7 +362,9 @@ const BillModal: React.FC<BillModalProps> = ({
       billDate: new Date(bill.billDate).toISOString().split('T')[0],
       notes: bill.notes || ''
     });
-    setBillItems(bill.billItems || []);
+    setBillItems((bill.billItems || []).map((item: BillItem) => ({ ...item, totalPrice: isPharmacyBill ? item.totalPrice : calculateBillLine(item).total })));
+    setOverallDiscountType(bill.overallDiscountType ?? 'amount');
+    setOverallDiscountValue(bill.overallDiscountValue || 0);
     setSelectedPatient(bill.patient || null);
     setCurrentVisitId(bill.visitId);
 
@@ -583,7 +599,7 @@ const BillModal: React.FC<BillModalProps> = ({
           ...item,
           itemName: doctor ? `Consultation - ${doctor.name} ` : 'Consultation',
           unitPrice: consultationFee,
-          totalPrice: consultationFee
+          totalPrice: calculateBillLine({ ...item, unitPrice: consultationFee }).total
         };
       }
       return item;
@@ -667,6 +683,11 @@ const BillModal: React.FC<BillModalProps> = ({
     setBillItems(prev => prev.map((item, i) => {
       if (i === index) {
         const updatedItem = { ...item, [field]: value };
+        if (field === 'discountType') updatedItem.discount = 0;
+        if (field === 'discount') {
+          updatedItem.discount = Math.max(0, Math.min(value, updatedItem.discountType === 'amount'
+            ? updatedItem.quantity * updatedItem.unitPrice : 100));
+        }
 
         // Auto-fill unit price for medicine items when item name changes
         if (field === 'itemName' && updatedItem.itemType === 'medicine') {
@@ -678,6 +699,7 @@ const BillModal: React.FC<BillModalProps> = ({
 
           if (matchedMedicine && matchedMedicine.sellingPrice) {
             updatedItem.unitPrice = matchedMedicine.sellingPrice;
+            updatedItem.tax = matchedMedicine.gstRate ?? 0;
           }
         }
 
@@ -693,11 +715,7 @@ const BillModal: React.FC<BillModalProps> = ({
         }
 
         // Always recalculate total price after any changes
-        const subtotal = updatedItem.quantity * updatedItem.unitPrice;
-        const discountAmount = subtotal * ((updatedItem.discount || 0) / 100);
-        const taxableAmount = subtotal - discountAmount;
-        const taxAmount = taxableAmount * ((updatedItem.tax || 0) / 100);
-        updatedItem.totalPrice = taxableAmount + taxAmount;
+        updatedItem.totalPrice = calculateBillLine(updatedItem).total;
 
         return updatedItem;
       }
@@ -710,7 +728,7 @@ const BillModal: React.FC<BillModalProps> = ({
   };
 
   const calculateTotals = () => {
-    const total = billItems.reduce((sum, item) => sum + item.totalPrice, 0);
+    const total = overallBill.total;
     setFormData(prev => ({
       ...prev,
       totalAmount: total,
@@ -787,13 +805,14 @@ const BillModal: React.FC<BillModalProps> = ({
         bill: {
           ...bill,
           totalAmount: formData.totalAmount,
+          overallDiscountType, overallDiscountValue, overallDiscountAmount: overallBill.discountAmount,
           paidAmount: formData.paidAmount,
           balanceAmount: formData.balanceAmount,
           paymentStatus: formData.paymentStatus,
           paymentMethod: formData.paymentMethod as any,
           billDate: new Date(formData.billDate),
           notes: formData.notes,
-          billItems: billItems.map((item: any) => ({
+          billItems: pricedBillItems.map((item: any) => ({
             ...item,
             id: item.id || 'temp-id',
             billId: bill.id,
@@ -882,13 +901,14 @@ const BillModal: React.FC<BillModalProps> = ({
         bill: {
           ...bill,
           totalAmount: formData.totalAmount,
+          overallDiscountType, overallDiscountValue, overallDiscountAmount: overallBill.discountAmount,
           paidAmount: formData.paidAmount,
           balanceAmount: formData.balanceAmount,
           paymentStatus: formData.paymentStatus,
           paymentMethod: formData.paymentMethod as any,
           billDate: new Date(formData.billDate),
           notes: formData.notes,
-          billItems: billItems.map((item: any) => ({
+          billItems: pricedBillItems.map((item: any) => ({
             ...item,
             id: item.id || 'temp-id',
             billId: bill.id,
@@ -948,13 +968,14 @@ const BillModal: React.FC<BillModalProps> = ({
           bill: {
             ...bill,
             totalAmount: formData.totalAmount,
+            overallDiscountType, overallDiscountValue, overallDiscountAmount: overallBill.discountAmount,
             paidAmount: formData.paidAmount,
             balanceAmount: formData.balanceAmount,
             paymentStatus: formData.paymentStatus,
             paymentMethod: formData.paymentMethod as any,
             billDate: new Date(formData.billDate),
             notes: formData.notes,
-            billItems: billItems.map((item: any) => ({
+            billItems: pricedBillItems.map((item: any) => ({
               ...item,
               id: item.id || 'temp-id',
               billId: bill.id,
@@ -1003,7 +1024,7 @@ const BillModal: React.FC<BillModalProps> = ({
           phoneNumber: normalizePhoneNumber(bill.patient.phone), // Normalized: removes leading 0, will auto-add +91
           fileUrl: pdfUrl,
           caption: message,
-          userId: user?.id,
+          userId: user?.id && clinic?.id ? await resolveWhatsAppUserId(user.id, clinic.id) : user?.id,
           email: user?.email,
           clinicId: clinic?.id,
           fileName: `Invoice_${bill.billNumber}_${bill.patient.name.replace(/\s+/g, '_')}.pdf`,
@@ -1069,7 +1090,7 @@ const BillModal: React.FC<BillModalProps> = ({
       setSaveProgress('Updating visit information...');
 
       // First, update the visit with the selected doctor if we have both visitId and doctorId
-      if ((currentVisitId || visitId) && selectedDoctorId) {
+      if (!isPharmacyBill && (currentVisitId || visitId) && selectedDoctorId) {
         try {
           const visitIdToUpdate = currentVisitId || visitId;
           if (visitIdToUpdate) {
@@ -1091,14 +1112,17 @@ const BillModal: React.FC<BillModalProps> = ({
         visitId: currentVisitId || visitId || undefined,
         patientId: selectedPatient.id,
         totalAmount: formData.totalAmount,
+        overallDiscountType, overallDiscountValue, overallDiscountAmount: overallBill.discountAmount,
         notes: formData.notes,
-        billItems: billItems.map(item => ({
+        billItems: pricedBillItems.map(item => ({
           itemType: item.itemType,
           itemName: item.itemName,
           quantity: item.quantity,
           unitPrice: item.unitPrice,
           totalPrice: item.totalPrice,
           discount: item.discount || 0,
+          discountType: item.discountType ?? 'percent',
+          overallDiscountAmount: item.overallDiscountAmount || 0,
           tax: item.tax || 0
         }))
       };
@@ -1115,19 +1139,24 @@ const BillModal: React.FC<BillModalProps> = ({
         // bill has no payment method yet.
         await billingService.updateBill(bill.id, {
           notes: formData.notes,
-          totalAmount: formData.totalAmount,
+          ...(!isPharmacyBill && {
+            totalAmount: formData.totalAmount,
+            overallDiscountType, overallDiscountValue, overallDiscountAmount: overallBill.discountAmount,
+          }),
           ...(bill.paidAmount > 0 || formData.paidAmount > 0
             ? { paymentMethod: selectedMethod }
             : {}),
-          billItems: billItems.map(item => ({
+          ...(!isPharmacyBill && { billItems: pricedBillItems.map(item => ({
             itemType: item.itemType,
             itemName: item.itemName,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
             totalPrice: item.totalPrice,
             discount: item.discount || 0,
+            discountType: item.discountType ?? 'percent',
+            overallDiscountAmount: item.overallDiscountAmount || 0,
             tax: item.tax || 0
-          }))
+          })) }),
         });
 
         // Handle payment updates for existing bills
@@ -1204,7 +1233,7 @@ const BillModal: React.FC<BillModalProps> = ({
       <div className="bg-white rounded-lg max-w-4xl w-full max-h-[95vh] overflow-y-auto">
         <div className="flex items-center justify-between p-6 border-b border-gray-200 sticky top-0 bg-white">
           <h2 className="text-xl font-bold text-gray-800">
-            {bill ? 'Edit Bill' : 'Create New Bill'}
+            {isPharmacyBill ? 'Pharmacy Bill' : bill ? 'Edit Bill' : 'Create New Bill'}
           </h2>
           <button
             onClick={onClose}
@@ -1215,6 +1244,7 @@ const BillModal: React.FC<BillModalProps> = ({
         </div>
 
         <div className="p-6 space-y-6">
+          {isPharmacyBill && <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-800">Pharmacy invoice amounts are shown as saved, including GST. Item quantities, prices and discounts are read-only here. Notes and payments can be updated below.</p>}
           {/* Patient Selection */}
           {!selectedPatient ? (
             <div className="space-y-4">
@@ -1305,6 +1335,7 @@ const BillModal: React.FC<BillModalProps> = ({
               Attending Doctor for Consultation
             </label>
             <select
+              disabled={isPharmacyBill}
               value={selectedDoctorId}
               onChange={(e) => handleDoctorChange(e.target.value)}
               className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
@@ -1338,7 +1369,7 @@ const BillModal: React.FC<BillModalProps> = ({
           </div>
 
           {/* Bill Items */}
-          <div>
+          <fieldset disabled={isPharmacyBill}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold text-gray-800">Bill Items</h3>
               <button
@@ -1391,18 +1422,18 @@ const BillModal: React.FC<BillModalProps> = ({
                     </div>
 
                     <div>
-                      <label className="block text-xs text-gray-600 mb-1">Qty</label>
+                      <label className="block text-xs text-gray-600 mb-1">Qty{isPharmacyBill && item.billedUnit ? ` (${item.billedUnit})` : ''}</label>
                       <input
                         type="number"
                         min="1"
-                        value={item.quantity}
+                        value={isPharmacyBill ? item.billedQuantity ?? item.quantity : item.quantity}
                         onChange={(e) => updateItem(index, 'quantity', parseInt(e.target.value) || 1)}
                         className="w-full px-2 py-1 border border-gray-300 rounded text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs text-gray-600 mb-1">Unit Price</label>
+                      <label className="block text-xs text-gray-600 mb-1">{item.itemType === 'medicine' ? 'Unit Price (incl. GST)' : 'Unit Price (excl. tax)'}</label>
                       <input
                         type="number"
                         min="0"
@@ -1414,20 +1445,30 @@ const BillModal: React.FC<BillModalProps> = ({
                     </div>
 
                     <div>
-                      <label className="block text-xs text-gray-600 mb-1">Disc %</label>
+                      <label className="block text-xs text-gray-600 mb-1">Discount</label>
+                      <select
+                        value={isPharmacyBill ? 'amount' : item.discountType ?? 'percent'}
+                        onChange={(e) => updateItem(index, 'discountType', e.target.value)}
+                        aria-label={`Discount type for item ${index + 1}`}
+                        className="w-full px-1 py-1 mb-1 border border-gray-300 rounded text-xs"
+                      >
+                        <option value="percent">Percent (%)</option>
+                        <option value="amount">Amount (₹)</option>
+                      </select>
                       <input
                         type="number"
                         min="0"
-                        max="100"
+                        max={item.discountType === 'amount' ? item.quantity * item.unitPrice : 100}
                         step="0.01"
-                        value={item.discount}
+                        aria-label={`Discount ${item.discountType === 'amount' ? 'amount' : 'percentage'} for item ${index + 1}`}
+                        value={isPharmacyBill ? Number(item.discount || 0) - Number(item.overallDiscountAmount || 0) : item.discount || 0}
                         onChange={(e) => updateItem(index, 'discount', parseFloat(e.target.value) || 0)}
                         className="w-full px-2 py-1 border border-gray-300 rounded text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs text-gray-600 mb-1">Tax %</label>
+                      <label className="block text-xs text-gray-600 mb-1">{item.itemType === 'medicine' ? 'GST % (included)' : 'Tax %'}</label>
                       <input
                         type="number"
                         min="0"
@@ -1444,7 +1485,7 @@ const BillModal: React.FC<BillModalProps> = ({
                         <label className="block text-xs text-gray-600 mb-1">Total</label>
                         <input
                           type="number"
-                          value={item.totalPrice.toFixed(2)}
+                          value={(Number(item.totalPrice) + (isPharmacyBill ? Number(item.overallDiscountAmount || 0) : 0)).toFixed(2)}
                           readOnly
                           className="w-full px-2 py-1 border border-gray-300 rounded text-sm bg-gray-50"
                         />
@@ -1457,8 +1498,38 @@ const BillModal: React.FC<BillModalProps> = ({
                       </button>
                     </div>
                   </div>
+                  {item.itemType === 'medicine' && <p className="text-xs text-gray-600 mt-2">{isPharmacyBill ? 'Medicine selling prices include GST.' : 'Enter the selling price per unit, at or below printed MRP. MRP includes all taxes; GST is included in this total.'}</p>}
+                  {isPharmacyBill && item.totalPrice > 0 && !(Number(item.taxableAmount || 0) + Number(item.cgstAmount || 0) + Number(item.sgstAmount || 0) + Number(item.igstAmount || 0)) && <p className="text-xs text-amber-700 mt-1">Saved GST breakdown is missing for this item. Review the original pharmacy invoice.</p>}
                 </div>
               ))}
+            </div>
+          </fieldset>
+
+          <div className="bg-blue-50 border border-blue-100 rounded-lg p-4 space-y-3">
+            <h3 className="font-semibold text-gray-800">Overall bill discount</h3>
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label className="block text-xs text-gray-600 mb-1" htmlFor="opd-overall-discount-type">Discount type</label>
+                <select id="opd-overall-discount-type" disabled={isPharmacyBill} value={overallDiscountType}
+                  onChange={e => { setOverallDiscountType(e.target.value as 'amount' | 'percent'); setOverallDiscountValue(0); }}
+                  className="border border-gray-300 rounded px-3 py-2 text-sm">
+                  <option value="amount">Amount (₹)</option><option value="percent">Percent (%)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-gray-600 mb-1" htmlFor="opd-overall-discount-value">Discount {overallDiscountType === 'amount' ? 'amount' : 'percentage'}</label>
+                <input id="opd-overall-discount-value" disabled={isPharmacyBill} type="number" min="0" step="0.01"
+                  max={overallDiscountType === 'percent' ? 100 : overallBill.subtotal} value={overallDiscountValue}
+                  onChange={e => setOverallDiscountValue(Math.max(0, Math.min(overallDiscountType === 'percent' ? 100 : overallBill.subtotal, Number(e.target.value) || 0)))}
+                  className="border border-gray-300 rounded px-3 py-2 text-sm w-40" />
+              </div>
+            </div>
+            <p className="text-xs text-gray-600">Applies after item discounts. Split proportionally across items and shown once in the bill summary.</p>
+            <div className="text-sm space-y-1">
+              <div className="flex justify-between"><span>Subtotal after item discounts</span><span>₹{overallBill.subtotal.toFixed(2)}</span></div>
+              <div className="flex justify-between text-green-700"><span>Overall discount</span><span>- ₹{overallBill.discountAmount.toFixed(2)}</span></div>
+              {isPharmacyBill && !!bill.roundOff && <div className="flex justify-between"><span>Round off</span><span>₹{Number(bill.roundOff).toFixed(2)}</span></div>}
+              <div className="flex justify-between font-semibold"><span>Net total</span><span>₹{overallBill.total.toFixed(2)}</span></div>
             </div>
           </div>
 

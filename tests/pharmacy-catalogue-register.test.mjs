@@ -75,6 +75,11 @@ test('invoice matching never uses shared MRP or silently chooses between duplica
     {id:'wrong',name:'Thyronorm 88',strength:'50mcg',manufacturer:'Manufacturer'}];
   assert.deepEqual(invoiceMedicineMatches(line,records).map(m=>m.id),['one','two']);
   assert.equal(invoiceMedicineMatches({...line,medicineName:'Other brand'},records).length,0);
+  assert.deepEqual(invoiceMedicineMatches({medicineName:'#AKILOS P TAB'},[{id:'a',name:'AKILOS P TAB'},{id:'b',name:'AKILOS SP TAB'}]).map(m=>m.id),['a']);
+  assert.deepEqual(invoiceMedicineMatches({medicineName:'AKILOS P TAB'},[{id:'a',name:'#AKILOS P TAB'}]).map(m=>m.id),['a']);
+  assert.deepEqual(invoiceMedicineMatches({medicineName:'#AKILOS P TAB',manufacturer:'UNISON'},[{id:'a',name:' AKILOS P TAB',manufacturer:'UNISON PHARMA'}]).map(m=>m.id),['a']);
+  assert.deepEqual(invoiceMedicineMatches({medicineName:'SHELCAL HD TAB',manufacturer:'TORRENT'},[{id:'a',name:'SHELCAL HD TAB',strength:'HD',manufacturer:'TORRENT PHARMA'}]).map(m=>m.id),['a']);
+  assert.equal(invoiceMedicineMatches({medicineName:'SHELCAL HD TAB',manufacturer:'CIPLA'},[{id:'a',name:'SHELCAL HD TAB',manufacturer:'TORRENT PHARMA'}]).length,0);
 });
 
 test('merge combines clinic stock, preserves batches and MRP, retains pricing and audit, and is retry safe', async t => {

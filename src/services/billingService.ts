@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase';
 import { Bill, BillItem, Patient, Visit, PaymentRecord } from '../types';
 import { getCurrentProfile } from './profileService';
+import type { OverallDiscountSelection } from '../utils/overallDiscount';
 import type { DatabaseBill, DatabaseBillItem } from '../lib/supabase';
 
 // Convert database bill to app bill type
@@ -31,6 +32,9 @@ const convertDatabaseBill = (
   cancelledBy: dbBill.cancelled_by || undefined,
   cancellationReason: dbBill.cancellation_reason || undefined,
   pdfUrl: dbBill.pdf_url || undefined, // Map stored PDF URL
+  overallDiscountType: dbBill.overall_discount_type ?? 'amount',
+  overallDiscountValue: Number(dbBill.overall_discount_value || 0),
+  overallDiscountAmount: Number(dbBill.overall_discount_amount || 0),
   billType: (dbBill.bill_type as Bill['billType']) || 'opd',
   taxableAmount: Number(dbBill.taxable_amount || 0),
   discountAmount: Number(dbBill.discount_amount || 0),
@@ -62,6 +66,8 @@ const convertDatabaseBillItem = (dbBillItem: DatabaseBillItem): BillItem => ({
   unitPrice: dbBillItem.unit_price,
   totalPrice: dbBillItem.total_price,
   discount: dbBillItem.discount,
+  discountType: dbBillItem.discount_type ?? undefined,
+  overallDiscountAmount: Number(dbBillItem.overall_discount_amount || 0),
   saleDiscountPercent: dbBillItem.sale_discount_percent == null ? undefined : Number(dbBillItem.sale_discount_percent),
   tax: dbBillItem.tax,
   refundedQuantity: dbBillItem.refunded_quantity,
@@ -104,6 +110,8 @@ export interface PharmacyBillLineInput {
   gstRate: number;
   discountAmount: number;
   saleDiscountPercent?: number;
+  overallDiscountAmount?: number;
+  discountType?: 'percent' | 'amount';
   taxableAmount: number;
   cgstAmount: number;
   sgstAmount: number;
@@ -112,7 +120,7 @@ export interface PharmacyBillLineInput {
   totalPrice: number;
 }
 
-export interface PharmacyBillInput {
+export interface PharmacyBillInput extends OverallDiscountSelection {
   patientId: string;
   visitId?: string | null;
   lines: PharmacyBillLineInput[];
@@ -489,7 +497,7 @@ export const billingService = {
     billItems: Omit<BillItem, 'id' | 'billId' | 'createdAt'>[];
     notes?: string;
     dueDate?: Date;
-  }): Promise<Bill> {
+  } & OverallDiscountSelection): Promise<Bill> {
     if (!supabase) {
       throw new Error('Supabase client not initialized');
     }
@@ -531,6 +539,9 @@ export const billingService = {
           patient_id: billData.patientId,
           bill_number: billNumber,
           total_amount: billData.totalAmount,
+          overall_discount_type: billData.overallDiscountType ?? 'amount',
+          overall_discount_value: billData.overallDiscountValue || 0,
+          overall_discount_amount: billData.overallDiscountAmount || 0,
           paid_amount: 0,
           status: 'pending',
           bill_date: new Date().toISOString(),
@@ -555,6 +566,8 @@ export const billingService = {
           unit_price: item.unitPrice,
           total_price: item.totalPrice,
           discount: item.discount || 0,
+          discount_type: item.discountType ?? 'percent',
+          overall_discount_amount: item.overallDiscountAmount || 0,
           tax: item.tax || 0,
           clinic_id: profile.clinicId
         }));
@@ -613,6 +626,9 @@ export const billingService = {
         bill_number: billNumber,
         bill_type: 'pharmacy',
         total_amount: input.totals.grandTotal,
+        overall_discount_type: input.overallDiscountType ?? 'amount',
+        overall_discount_value: input.overallDiscountValue || 0,
+        overall_discount_amount: input.overallDiscountAmount || 0,
         paid_amount: paid,
         balance_amount: Math.max(0, input.totals.grandTotal - paid),
         status,
@@ -647,6 +663,8 @@ export const billingService = {
       amount: line.totalPrice,
       total_price: line.totalPrice,
       discount: line.discountAmount,
+      overall_discount_amount: line.overallDiscountAmount || 0,
+      discount_type: line.discountType ?? (line.saleDiscountPercent != null ? 'percent' : null),
       sale_discount_percent: line.saleDiscountPercent ?? null,
       tax: line.gstRate,
       medicine_id: line.medicineId,
@@ -710,6 +728,8 @@ export const billingService = {
           unit_price: item.unitPrice,
           total_price: item.totalPrice,
           discount: item.discount || 0,
+          discount_type: item.discountType ?? 'percent',
+          overall_discount_amount: item.overallDiscountAmount || 0,
           tax: item.tax || 0,
           clinic_id: profile.clinicId
         })
@@ -841,7 +861,7 @@ export const billingService = {
     totalAmount?: number;
     paymentMethod?: 'cash' | 'card' | 'upi' | 'cheque' | 'net_banking' | 'wallet';
     billItems?: Omit<BillItem, 'id' | 'billId' | 'createdAt'>[];
-  }): Promise<Bill> {
+  } & OverallDiscountSelection): Promise<Bill> {
     if (!supabase) {
       throw new Error('Supabase client not initialized');
     }
@@ -853,6 +873,9 @@ export const billingService = {
 
     try {
       const updateData: any = {};
+      if (updates.overallDiscountType !== undefined) updateData.overall_discount_type = updates.overallDiscountType;
+      if (updates.overallDiscountValue !== undefined) updateData.overall_discount_value = updates.overallDiscountValue;
+      if (updates.overallDiscountAmount !== undefined) updateData.overall_discount_amount = updates.overallDiscountAmount;
       if (updates.notes !== undefined) updateData.notes = updates.notes;
       if (updates.dueDate !== undefined) updateData.due_date = updates.dueDate.toISOString();
       if (updates.totalAmount !== undefined) updateData.total_amount = updates.totalAmount;
@@ -898,6 +921,8 @@ export const billingService = {
             unit_price: item.unitPrice,
             total_price: item.totalPrice,
             discount: item.discount || 0,
+            discount_type: item.discountType ?? 'percent',
+            overall_discount_amount: item.overallDiscountAmount || 0,
             tax: item.tax || 0,
             clinic_id: profile.clinicId
           }));

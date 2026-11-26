@@ -89,6 +89,7 @@ const MobileNav: React.FC = () => {
         { path: '/billing/reconciliation', icon: TrendingUp, label: 'Daily Collection', perm: 'opd_collections' },
         { path: '/billing/refunds', icon: RotateCcw, label: 'Refund Requests', perm: 'opd_billing' },
         { path: '/billing/income', icon: PieChart, label: 'Income Break-up', perm: 'analytics' },
+        { path: '/billing/services', icon: FileText, label: 'OPD Service Accounts', perm: 'analytics' },
       ],
     },
     {

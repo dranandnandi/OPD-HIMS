@@ -10,6 +10,17 @@ export const canReceiveBillPayment = (
   ['pending', 'partial', 'overdue'].includes(bill.paymentStatus) &&
   bill.balanceAmount > 0;
 
+/** Mirrors the database approval guard on refund_requests (enforce_refund_request_rules). */
+export const canApproveRefunds = (
+  user: Pick<Profile, 'roleName' | 'permissions'> | null | undefined,
+): boolean => {
+  if (!user) return false;
+  const role = user.roleName?.toLowerCase();
+  const permissions = user.permissions || [];
+  return role === 'admin' || role === 'super_admin' ||
+    ['all', 'approve_refunds', 'manage_finance', 'manage_billing'].some(p => permissions.includes(p));
+};
+
 export const validateBillPayment = (
   bill: Pick<Bill, 'paymentStatus' | 'balanceAmount'>,
   amount: number,

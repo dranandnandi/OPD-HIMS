@@ -89,6 +89,8 @@ const formatDateTimeValue = (value?: Date) => {
 };
 
 const formatDoctorName = (name?: string) => (name ? `Dr. ${toTitleCase(name)}` : '');
+const PATIENT_CARDS_PER_PAGE = 60;
+
 const getPatientNumber = (patient?: Patient | null) => patient?.patientNumber || patient?.patient_number || '';
 
 const PatientListWithTimeline: React.FC = () => {
@@ -106,6 +108,11 @@ const PatientListWithTimeline: React.FC = () => {
   const [doctors, setDoctors] = useState<any[]>([]);
   const [selectedPatientIds, setSelectedPatientIds] = useState<string[]>([]);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(PATIENT_CARDS_PER_PAGE);
+
+  useEffect(() => {
+    setVisibleCount(PATIENT_CARDS_PER_PAGE);
+  }, [searchTerm]);
 
   useEffect(() => {
     if (user) {
@@ -164,8 +171,14 @@ const PatientListWithTimeline: React.FC = () => {
       patient.phone.includes(searchTerm) ||
       getPatientNumber(patient).includes(searchTerm) ||
       patient.id.includes(searchTerm) ||
-      (patient.address || '').toLowerCase().includes(normalizedSearchTerm)
+      (patient.address || '').toLowerCase().includes(normalizedSearchTerm) ||
+      (patient.old_record_notes || '').toLowerCase().includes(normalizedSearchTerm)
   );
+
+  // Only a slice of the matches is drawn: a clinic with thousands of patients
+  // would otherwise mount thousands of cards on every keystroke. Selection and
+  // export still work on the full filtered list.
+  const visiblePatients = filteredPatients.slice(0, visibleCount);
 
   const selectedFilteredPatients = filteredPatients.filter((patient) => selectedPatientIds.includes(patient.id));
   const areAllFilteredSelected =
@@ -389,6 +402,9 @@ const PatientListWithTimeline: React.FC = () => {
           'Bill Date',
           'Due Date',
           'Total Amount',
+          'Overall Discount Type',
+          'Overall Discount Value',
+          'Overall Discount Amount',
           'Paid Amount',
           'Balance Amount',
           'Payment Status',
@@ -406,6 +422,9 @@ const PatientListWithTimeline: React.FC = () => {
           formatDateTimeValue(bill.billDate),
           formatDateValue(bill.dueDate),
           bill.totalAmount,
+          bill.overallDiscountType || 'amount',
+          bill.overallDiscountValue || 0,
+          bill.overallDiscountAmount || 0,
           bill.paidAmount,
           bill.balanceAmount,
           bill.paymentStatus,
@@ -417,7 +436,7 @@ const PatientListWithTimeline: React.FC = () => {
       ];
 
       const billItemRows: ExcelCellValue[][] = [
-        ['Patient Name', 'Patient Number', 'Bill Number', 'Bill ID', 'Item Type', 'Item Name', 'Quantity', 'Billed Quantity', 'Unit', 'Pack Size', 'Unit Price', 'Total Price', 'Discount', 'Tax', 'Refunded Quantity', 'Refunded Amount', 'Last Refund Reason'],
+        ['Patient Name', 'Patient Number', 'Bill Number', 'Bill ID', 'Item Type', 'Item Name', 'Quantity', 'Billed Quantity', 'Unit', 'Pack Size', 'Unit Price', 'Net Total Price', 'Item Discount', 'Discount Unit', 'Overall Discount Share (INR)', 'Tax', 'Refunded Quantity', 'Refunded Amount', 'Last Refund Reason'],
         ...bills.flatMap((bill: Bill) =>
           bill.billItems.map((item) => [
             toTitleCase(bill.patient?.name || selectedFilteredPatients.find((patient) => patient.id === bill.patientId)?.name || ''),
@@ -432,7 +451,9 @@ const PatientListWithTimeline: React.FC = () => {
             item.packSize ?? 1,
             item.unitPrice,
             item.totalPrice,
-            item.discount || '',
+            bill.billType === 'pharmacy' ? Math.max(0, Number(item.discount || 0) - Number(item.overallDiscountAmount || 0)) : item.discount || '',
+            bill.billType === 'pharmacy' || item.discountType === 'amount' ? 'INR' : '%',
+            item.overallDiscountAmount || 0,
             item.tax || '',
             item.refundedQuantity || '',
             item.refundedAmount || '',
@@ -663,7 +684,7 @@ const PatientListWithTimeline: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredPatients.map((patient) => (
+        {visiblePatients.map((patient) => (
           <div
             key={patient.id}
             className="card hover:shadow-lg transition-shadow"
@@ -681,7 +702,7 @@ const PatientListWithTimeline: React.FC = () => {
                     <p className="text-xs font-medium text-blue-700">Patient No: {getPatientNumber(patient)}</p>
                   )}
                   <p className="text-sm text-gray-600">
-                    {patient.age} years - {patient.gender}
+                    {[patient.age != null ? `${patient.age} years` : '', patient.gender || ''].filter(Boolean).join(' - ')}
                     {formatDob(patient.date_of_birth) && ` - DOB ${formatDob(patient.date_of_birth)}`}
                   </p>
                 </div>
@@ -703,6 +724,13 @@ const PatientListWithTimeline: React.FC = () => {
               {getPatientBloodGroup(patient) && (
                 <div className="text-sm text-gray-600">
                   <span className="font-medium">Blood Group:</span> {getPatientBloodGroup(patient)}
+                </div>
+              )}
+              {patient.old_record_notes && (
+                <div className="p-2 bg-amber-50 border border-amber-200 rounded-lg">
+                  <div className="text-sm text-amber-900 whitespace-pre-line">
+                    <span className="font-semibold">Old record:</span> {patient.old_record_notes}
+                  </div>
                 </div>
               )}
               {patient.lastVisit && (
@@ -762,6 +790,20 @@ const PatientListWithTimeline: React.FC = () => {
           </div>
         ))}
       </div>
+
+      {filteredPatients.length > visiblePatients.length && (
+        <div className="text-center">
+          <p className="mb-2 text-sm text-gray-600">
+            Showing {visiblePatients.length} of {filteredPatients.length} patients - search to narrow the list
+          </p>
+          <button
+            onClick={() => setVisibleCount((count) => count + PATIENT_CARDS_PER_PAGE)}
+            className="secondary-button text-sm"
+          >
+            Show more
+          </button>
+        </div>
+      )}
 
       {filteredPatients.length === 0 && (
         <div className="text-center py-12">

@@ -1,6 +1,6 @@
 import MedicineSearchSelect from './MedicineSearchSelect';
 import MedicineFlags from './MedicineFlags';
-import { invoiceMedicineMatches } from '../../utils/invoiceMedicineMatching';
+import { invoiceMedicineMatches, cleanInvoiceMedicineName } from '../../utils/invoiceMedicineMatching';
 import React, { useState, useEffect, useRef } from 'react';
 import { Save, Trash2, Plus, CheckCircle, AlertCircle, Eye, X, Search } from 'lucide-react';
 import { useAuth } from '../Auth/useAuth';
@@ -21,7 +21,7 @@ function reviewLine(medicine: ReviewLine) {
   return {
     ...medicine, id: medicine.id || crypto.randomUUID(),
     sourceKey: medicine.sourceKey || `manual:${crypto.randomUUID()}`,
-    medicineName: medicine.medicineName || '', quantity: medicine.quantity ?? 0,
+    medicineName: cleanInvoiceMedicineName(medicine.medicineName), quantity: medicine.quantity ?? 0,
     unitCostPrice: medicine.unitCostPrice ?? 0,
     rateUnknown: medicine.rateUnknown ?? medicine.unitCostPrice == null,
     totalCostPrice: medicine.totalCostPrice ?? null,
@@ -254,14 +254,15 @@ const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
         const item = processed[i];
         if (!item.medicineId) {
           // Exact names only: fuzzy first-result matching can post stock to a different medicine.
-          const matches = await masterDataService.searchMedicines(item.medicineName.trim());
+          const cleanName = cleanInvoiceMedicineName(item.medicineName);
+          const matches = await masterDataService.searchMedicines(cleanName);
           const exactMatches = invoiceMedicineMatches(item, matches);
           if (exactMatches.length > 1) throw new Error(`Multiple master products match ${item.medicineName}. Select the correct product or merge the duplicates in Medicine Master.`);
           const exact = exactMatches[0];
           if (exact) processed[i] = { ...item, medicineId: exact.id, isMatched: true };
           else {
             const created = await masterDataService.upsertMasterDataAndPrice('medicine', {
-              name: item.medicineName.trim(), genericName: '', brandName: item.medicineName.trim(),
+              name: cleanName, genericName: '', brandName: cleanName,
               category: 'other', dosageForm: 'other', strength: item.strength || null, manufacturer: item.manufacturer || null,
               description: `Created from invoice ${invoiceInfo.invoiceNumber}`, sideEffects: [], contraindications: [], currentStock: 0,
               reorderLevel: 10, hsnCode: item.hsnCode || null, gstRate: item.gstRate!, isActive: true

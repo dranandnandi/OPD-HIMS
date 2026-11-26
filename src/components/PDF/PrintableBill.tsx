@@ -129,11 +129,17 @@ const PrintableBill: React.FC<PrintableBillProps> = ({ bill, patient, doctor, cl
             {bill.billItems.map((item, index) => (
               <tr key={item.id} className="pdf-table-row">
                 <td className="border border-gray-300 px-3 py-2 text-sm">{index + 1}</td>
-                <td className="border border-gray-300 px-3 py-2 text-sm">{item.itemName}</td>
+                <td className="border border-gray-300 px-3 py-2 text-sm">
+                  {item.itemName}
+                  {!!(bill.billType === 'pharmacy' ? Number(item.discount || 0) - Number(item.overallDiscountAmount || 0) : item.discount) && <div className="text-xs text-gray-600">
+                    Discount: {bill.billType === 'pharmacy' || item.discountType === 'amount'
+                      ? `₹${(Number(item.discount) - (bill.billType === 'pharmacy' ? Number(item.overallDiscountAmount || 0) : 0)).toFixed(2)}` : `${item.discount}%`}
+                  </div>}
+                </td>
                 <td className="border border-gray-300 px-3 py-2 text-sm capitalize">{item.itemType}</td>
                 <td className="border border-gray-300 px-3 py-2 text-center text-sm">{item.quantity}</td>
                 <td className="border border-gray-300 px-3 py-2 text-right text-sm">{item.unitPrice.toFixed(2)}</td>
-                <td className="border border-gray-300 px-3 py-2 text-right text-sm">{item.totalPrice.toFixed(2)}</td>
+                <td className="border border-gray-300 px-3 py-2 text-right text-sm">{(Number(item.totalPrice) + Number(item.overallDiscountAmount || 0)).toFixed(2)}</td>
               </tr>
             ))}
           </tbody>
@@ -147,6 +153,10 @@ const PrintableBill: React.FC<PrintableBillProps> = ({ bill, patient, doctor, cl
             <h4 className="font-bold text-gray-800">PAYMENT SUMMARY</h4>
           </div>
           <div className="p-4 space-y-2 text-sm">
+            {!!bill.overallDiscountAmount && <>
+              <div className="flex justify-between"><span>Subtotal:</span><span>₹{(bill.totalAmount + bill.overallDiscountAmount - (bill.roundOff || 0)).toFixed(2)}</span></div>
+              <div className="flex justify-between"><span>Overall discount:</span><span>- ₹{bill.overallDiscountAmount.toFixed(2)}</span></div>
+            </>}
             <div className="flex justify-between">
               <span>Total Amount:</span>
               <span className="font-medium">₹{bill.totalAmount.toFixed(2)}</span>

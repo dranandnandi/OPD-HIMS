@@ -491,6 +491,9 @@ export interface DatabaseBill {
   due_date?: string;
   notes?: string;
   bill_type?: 'opd' | 'pharmacy' | 'ipd';
+  overall_discount_type?: 'percent' | 'amount';
+  overall_discount_value?: number;
+  overall_discount_amount?: number;
   taxable_amount?: number;
   discount_amount?: number;
   cgst_amount?: number;
@@ -519,6 +522,8 @@ export interface DatabaseBillItem {
   unit_price: number;
   total_price: number;
   discount?: number;
+  discount_type?: 'percent' | 'amount' | null;
+  overall_discount_amount?: number;
   sale_discount_percent?: number | null;
   tax?: number;
   refunded_quantity?: number;
@@ -672,7 +677,7 @@ export interface DatabaseClinicSetting {
   enable_ai_thank_you?: boolean;
   enable_gmb_link_only?: boolean;
   gmb_link?: string;
-  whatsapp_shared_session_user_id?: string;
+  whatsapp_shared_session_user_id?: string | null;
   clinic_tier?: 'basic' | 'silver' | 'gold';
   ipd_enabled?: boolean;
   waiting_sequence_enabled?: boolean;

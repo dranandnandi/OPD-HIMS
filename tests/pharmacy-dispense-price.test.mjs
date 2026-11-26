@@ -6,7 +6,7 @@ async function load(path) {
   const bundled = await build({ entryPoints: [path], bundle: true, write: false, platform: 'node', format: 'esm' });
   return import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
 }
-const { resolveDispensePrice } = await load('src/utils/dispensePrice.ts');
+const { resolveDispensePrice, computeRetailMedicineLine, retailPriceError } = await load('src/utils/dispensePrice.ts');
 const { unitRate } = await load('src/utils/packUnits.ts');
 const medicine = { id: 'medicine-a', sellingPrice: 184 };
 
@@ -51,4 +51,26 @@ test('MRP stays a whole-pack price and is divided exactly once for loose tablets
   assert.equal(unitRate(unitPrice, 10, false), 200);
   assert.equal(unitRate(unitPrice, 10, true), 20);
   assert.equal(5 * unitRate(unitPrice, 10, true), 100);
+});
+
+test('loose tablet totals use proportional MRP without multiplying a rounded tablet rate', () => {
+  for (const [packPrice, packSize, quantity, expected] of [
+    [386.5, 15, 15, 386.5], [24.45, 10, 10, 24.45],
+    [150.85, 10, 5, 75.43], [514.12, 20, 9, 231.35], [100, 3, 3, 100],
+  ]) {
+    const result = computeRetailMedicineLine({ quantity, packPrice, packSize, sellLoose: true, gstRate: 5 });
+    assert.equal(result.total, expected);
+    assert.equal(Math.round((result.taxable + result.cgst + result.sgst) * 100), Math.round(expected * 100));
+  }
+  const discounted = computeRetailMedicineLine({ quantity: 15, packPrice: 386.5, packSize: 15,
+    sellLoose: true, gstRate: 5, discountAmount: 10 });
+  assert.equal(discounted.total, 376.5);
+});
+
+test('a selected batch MRP caps manually entered pack selling prices', () => {
+  assert.match(retailPriceError(111, 101), /cannot exceed/);
+  assert.equal(retailPriceError(101, 101), undefined);
+  assert.equal(retailPriceError(95, 101), undefined);
+  assert.equal(retailPriceError(111, null), undefined, 'unknown printed MRP is not fabricated from another price');
+  for (const price of [0, -1, NaN, Infinity]) assert.match(retailPriceError(price), /valid/);
 });

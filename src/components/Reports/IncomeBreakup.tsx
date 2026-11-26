@@ -4,6 +4,7 @@ import {
   Stethoscope, Layers, Info, RefreshCw
 } from 'lucide-react';
 import { incomeService, IncomeBreakup as IncomeBreakupData } from '../../services/incomeService';
+import { Link } from 'react-router-dom';
 
 type Preset = 'this_month' | 'last_month' | 'this_fy' | 'custom';
 
@@ -82,8 +83,8 @@ const IncomeBreakup: React.FC = () => {
     new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     }).format(amount);
 
   const rangeLabel = useMemo(() => {
@@ -104,7 +105,7 @@ const IncomeBreakup: React.FC = () => {
         { Figure: 'Less: discounts', Amount: -data.billed.discount },
         { Figure: 'Income billed (net)', Amount: data.billed.net },
         { Figure: 'Less: refunds against bills', Amount: -data.refunds.total },
-        { Figure: 'Net income for period', Amount: data.billed.net - data.refunds.total },
+        { Figure: 'Billed value less cumulative refunds on these bills', Amount: data.billed.net - data.refunds.total },
         { Figure: '', Amount: '' },
         { Figure: 'OPD billed (net)', Amount: data.billed.opdNet },
         { Figure: 'IPD billed (net)', Amount: data.billed.ipdNet },
@@ -114,6 +115,7 @@ const IncomeBreakup: React.FC = () => {
         { Figure: 'Received - IPD advances (not income)', Amount: data.received.ipdDeposits },
         { Figure: 'Received - refunds paid out', Amount: data.received.refundsPaidOut },
         { Figure: 'Net cash received', Amount: data.received.net },
+        { Figure: 'Noncash adjustments (excluded from receipts)', Amount: data.received.nonCashAdjustments },
         { Figure: '', Amount: '' },
         { Figure: 'Outstanding OPD (as at now)', Amount: data.outstanding.opd },
         { Figure: 'Outstanding IPD (as at now)', Amount: data.outstanding.ipd },
@@ -140,6 +142,9 @@ const IncomeBreakup: React.FC = () => {
           Total: doctor.total,
         }))
       ), 'By Doctor');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(
+        data.received.byMethod.map(row => ({ Method: METHOD_LABEL[row.method] || row.method, 'Net cash received': row.amount }))
+      ), 'Receipts by mode');
 
       XLSX.writeFile(wb, `income-breakup-${toInput(from)}-to-${toInput(to)}.xlsx`);
     } catch (err) {
@@ -160,10 +165,11 @@ const IncomeBreakup: React.FC = () => {
           <div>
             <h1 className="text-3xl font-bold text-gray-900 mb-1">Income Break-up</h1>
             <p className="text-gray-600">
-              What the clinic earned, by module and by head — OPD and IPD together
+              Billed values and receipts by module and head — OPD and IPD together
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <Link to="/billing/services" className="px-3 py-2 text-sm font-medium text-blue-700 border border-blue-200 rounded-lg">OPD Service Accounts</Link>
             <button
               onClick={() => void load()}
               disabled={loading}
@@ -247,7 +253,7 @@ const IncomeBreakup: React.FC = () => {
               <div className="bg-gradient-to-r from-emerald-500 to-emerald-600 rounded-xl p-6 text-white">
                 <div className="flex items-start justify-between">
                   <div>
-                    <p className="text-emerald-100 text-sm font-medium">Income earned</p>
+                    <p className="text-emerald-100 text-sm font-medium">Billed value less refunds to date</p>
                     <p className="text-3xl font-bold">{currency(netIncome)}</p>
                     <p className="text-emerald-100 text-sm mt-1">
                       {data.billCount.opd + data.billCount.ipd} bills raised
@@ -339,7 +345,7 @@ const IncomeBreakup: React.FC = () => {
                   </div>
                 ))}
                 <div className="flex items-center justify-between pt-3 border-t-2 border-gray-200">
-                  <span className="font-semibold text-gray-900">Net income for the period</span>
+                  <span className="font-semibold text-gray-900">Billed value less cumulative refunds</span>
                   <span className="text-lg font-bold text-emerald-700 tabular-nums">
                     {currency(netIncome)}
                   </span>
@@ -535,7 +541,7 @@ const IncomeBreakup: React.FC = () => {
               <div className="text-sm text-blue-900 space-y-2">
                 <p className="font-semibold">How to read this report</p>
                 <p>
-                  <b>Income earned</b> is what was billed in the period. <b>Cash received</b> is money
+                  <b>Billed value</b> is what was billed in the period. <b>Cash received</b> is money
                   that moved in the period — the two are different figures and will not agree.
                   IPD advances are counted as cash received but are <b>not</b> income until billed
                   against.
@@ -546,9 +552,10 @@ const IncomeBreakup: React.FC = () => {
                   not added in.
                 </p>
                 <p>
-                  OPD medicine dispensed but never billed does not appear here, because OPD
-                  dispensing carries no link back to the bill.
+                  Unbilled dispensing does not appear in billed income. Combined totals already include pharmacy. Adding pharmacy sales to the combined total would double count them.
                 </p>
+                <p>OPD billed values include GST; use <Link className="underline font-medium" to="/billing/services">OPD Service Accounts</Link> for service revenue excluding GST, a separate tax schedule and service-only exports. Refund deductions here are cumulative refunds on bills raised in the selected period, not credit notes issued in that period.</p>
+                <p>Noncash adjustments of {currency(data.received.nonCashAdjustments)} are excluded from cash received.</p>
                 {(data.excluded.provisional > 0 || data.excluded.superseded > 0 || data.excluded.cancelled > 0) && (
                   <p>
                     Excluded from the IPD figures in this period:{' '}

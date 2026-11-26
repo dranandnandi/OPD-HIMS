@@ -6,16 +6,18 @@ export interface PharmacyInvoiceDocument {
   bill: Bill; patient: Patient; clinic: ClinicSetting;
   images?: { logo?: InvoiceImage; header?: InvoiceImage; footer?: InvoiceImage; letterhead?: InvoiceImage };
 }
-export const PHARMACY_PDF_VERSION = 'local-pharmacy-v2-percentages';
+export const PHARMACY_PDF_VERSION = 'local-pharmacy-v4-overall-discount';
 const money = (value?: number) => Number(value || 0).toFixed(2);
 const percent = (value: number) => `${Number(value)}%`;
 function discountPercentage(item: BillItem): string | null {
+  if (item.discountType === 'amount') return null;
   const saved = item.saleDiscountPercent;
   if (saved != null && Number.isFinite(saved) && saved >= 0 && saved <= 100) return percent(saved);
   const gross = Math.round(Number(item.billedQuantity ?? item.quantity) * Number(item.unitPrice) * 100) / 100;
-  if (!Number(item.discount)) return '0%';
+  const itemDiscount = Number(item.discount || 0) - Number(item.overallDiscountAmount || 0);
+  if (!itemDiscount) return '0%';
   if (!(gross > 0)) return null;
-  return `~${percent(Number((Number(item.discount) / gross * 100).toFixed(1)))}`;
+  return `~${percent(Number((itemDiscount / gross * 100).toFixed(1)))}`;
 }
 const date = (value?: Date | string) => value && !Number.isNaN(new Date(value).getTime())
   ? new Date(value).toLocaleDateString('en-IN') : '-';
@@ -26,6 +28,7 @@ export function pharmacyInvoiceContentKey({ bill, patient, clinic }: PharmacyInv
     bill: { id: bill.id, number: bill.billNumber, date: bill.billDate, status: bill.paymentStatus,
       total: bill.totalAmount, paid: bill.paidAmount, balance: bill.balanceAmount,
       refunded: bill.totalRefundedAmount, discount: bill.discountAmount, roundOff: bill.roundOff,
+      overallDiscountType: bill.overallDiscountType, overallDiscountValue: bill.overallDiscountValue, overallDiscountAmount: bill.overallDiscountAmount,
       taxable: bill.taxableAmount, cgst: bill.cgstAmount, sgst: bill.sgstAmount, igst: bill.igstAmount,
       method: bill.paymentMethod, notes: bill.notes, items: bill.billItems },
     patient: { name: patient.name, number: patient.patientNumber || patient.patient_number,
@@ -142,14 +145,15 @@ export function createPharmacyInvoicePdf(input: PharmacyInvoiceDocument): jsPDF 
     const qty = item.billedQuantity ?? item.quantity;
     const tax = Number(item.cgstAmount || 0) + Number(item.sgstAmount || 0) + Number(item.igstAmount || 0);
     const discountRate = discountPercentage(item);
-    const discountText = Number(item.discount) || Number(item.saleDiscountPercent)
-      ? `\nSale discount${discountRate ? ` ${discountRate}` : ''}: ${money(item.discount)}` : '';
+    const itemDiscount = Math.max(0, Number(item.discount || 0) - Number(item.overallDiscountAmount || 0));
+    const discountText = itemDiscount || Number(item.saleDiscountPercent)
+      ? `\nSale discount${discountRate ? ` ${discountRate}` : ''}: ${money(itemDiscount)}` : '';
     const cells = [String(index + 1),
       `${item.itemName}\nHSN: ${item.hsnCode || '-'}${discountText}\nTaxable: ${money(item.taxableAmount)}`,
       `${item.batchNumber || '-'}\n${item.expiryDate ? new Date(item.expiryDate).toLocaleDateString('en-IN', { month: '2-digit', year: '2-digit' }) : '-'}`,
       `${Number(qty)}\n${item.billedUnit || 'Pack'}`,
       `${money(item.mrp ?? item.unitPrice)}\n${Number(item.packSize || 1)} units`,
-      money(item.unitPrice), composition ? money(item.taxableAmount) : `${Number(item.gstRate || 0)}%\n${money(tax)}`, money(item.totalPrice)];
+      money(item.unitPrice), composition ? money(item.taxableAmount) : `${Number(item.gstRate || 0)}%\n${money(tax)}`, money(Number(item.totalPrice) + Number(item.overallDiscountAmount || 0))];
     const lines = cells.map((cell, i) => wrap(cell, widths[i] - 3, font - 0.5));
     let remaining = Math.max(...lines.map(l => l.length)), offset = 0;
     const rowHeight = remaining * lineHeight + 4;
@@ -176,13 +180,20 @@ export function createPharmacyInvoicePdf(input: PharmacyInvoiceDocument): jsPDF 
     const values = [...new Set(applicable.map(i => Number(i.gstRate || 0) / (kind === 'IGST' ? 1 : 2)))];
     return `${kind}${values.length === 1 ? ` ${percent(values[0])}` : values.length > 1 ? ' (see rate breakdown)' : ''}`;
   }
+  const returned = bill.billItems.reduce((sum, i) => sum + Number(i.refundedAmount || 0), 0);
   const totals = [
-    ...(Number(bill.discountAmount) ? [[discountLabel, bill.discountAmount]] : []),
+    ...(Number(bill.discountAmount || 0) - Number(bill.overallDiscountAmount || 0) > 0
+      ? [[discountLabel, Number(bill.discountAmount || 0) - Number(bill.overallDiscountAmount || 0)]] : []),
+    ...(Number(bill.overallDiscountAmount) > 0 ? [
+      ['Subtotal after item discounts', Number(bill.totalAmount) - Number(bill.roundOff || 0) + Number(bill.overallDiscountAmount)],
+      ['Overall discount', -Number(bill.overallDiscountAmount)],
+    ] : []),
     ['Taxable value', bill.taxableAmount],
     ...(!composition ? [[taxLabel('CGST'), bill.cgstAmount], [taxLabel('SGST'), bill.sgstAmount],
       ...(Number(bill.igstAmount) ? [[taxLabel('IGST'), bill.igstAmount]] : [])] : []),
     ...(Number(bill.roundOff) ? [['Round off', bill.roundOff]] : []),
     ['Invoice total', bill.totalAmount], ['Paid', bill.paidAmount], ['Balance', bill.balanceAmount],
+    ...(returned ? [['Medicines returned (credit notes)', returned]] : []),
     ...(Number(bill.totalRefundedAmount) ? [['Refunded', bill.totalRefundedAmount]] : []),
   ];
   ensure(totals.length * 6 + 14); text('AMOUNTS IN INR', margin, y, font, true); y += 6;

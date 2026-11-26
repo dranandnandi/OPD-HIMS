@@ -76,3 +76,38 @@ test('mixed discounts and GST rates stay item-wise; IGST uses the full rate', as
   Object.assign(data.bill, { igstAmount: 1.22, cgstAmount: 0, sgstAmount: 0, discountAmount: 0 });
   assert.ok(createPharmacyInvoicePdf(data).internal.pages.flat().join('\n').includes('IGST 12%'));
 });
+
+test('fixed amount sale discounts print as amounts without estimated percentages', () => {
+  const data = structuredClone(sample);
+  Object.assign(data.bill, { discountAmount: 2.28, totalAmount: 9.11 });
+  Object.assign(data.bill.billItems[0], { discountType: 'amount', discount: 2.28, totalPrice: 9.11 });
+  const text = createPharmacyInvoicePdf(data).internal.pages.flat().join('\n');
+  assert.ok(text.includes('Sale discount: 2.28'));
+  assert.ok(!text.includes('Sale discount ~'));
+  assert.ok(!text.includes('estimated'));
+  const amountKey = pharmacyInvoiceContentKey(data);
+  data.bill.billItems[0].discountType = 'percent';
+  assert.notEqual(amountKey, pharmacyInvoiceContentKey(data));
+});
+
+test('overall discount prints once in the summary and original item amounts remain visible', () => {
+  for (const paper of ['A4', 'A5']) {
+    const data = structuredClone(sample);
+    data.clinic.invoicePaperSize = paper;
+    Object.assign(data.bill, { totalAmount: 400, paidAmount: 400, discountAmount: 100, overallDiscountType: 'amount',
+      overallDiscountValue: 100, overallDiscountAmount: 100, taxableAmount: 400, cgstAmount: 0, sgstAmount: 0 });
+    data.bill.billItems = [100, 150, 250].map((amount, index) => ({ ...item, itemName: `MEDICINE ${index + 1}`,
+      quantity: 1, billedQuantity: 1, unitPrice: amount, gstRate: 0, discount: amount * 0.2,
+      saleDiscountPercent: 0, overallDiscountAmount: amount * 0.2, totalPrice: amount * 0.8,
+      taxableAmount: amount * 0.8, cgstAmount: 0, sgstAmount: 0 }));
+    const text = createPharmacyInvoicePdf(data).internal.pages.flat().join('\n');
+    assert.equal(text.split('Overall discount').length - 1, 1);
+    assert.ok(text.includes('Subtotal after item discounts'));
+    assert.ok(text.includes('500.00')); assert.ok(text.includes('-100.00')); assert.ok(text.includes('400.00'));
+    assert.ok(!text.includes('Sale discount 0%:'));
+    assert.ok(!text.includes('estimated'));
+    const key = pharmacyInvoiceContentKey(data);
+    data.bill.overallDiscountValue = 90;
+    assert.notEqual(key, pharmacyInvoiceContentKey(data));
+  }
+});

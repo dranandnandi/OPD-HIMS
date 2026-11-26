@@ -110,6 +110,7 @@ const Navigation: React.FC = () => {
         { path: '/billing/reconciliation', icon: TrendingUp, label: 'Daily Collection', description: 'Daily payment reconciliation', perm: 'opd_collections' },
         { path: '/billing/refunds', icon: RotateCcw, label: 'Refund Requests', description: 'Approve, reject & pay out refunds', perm: 'opd_billing' },
         { path: '/billing/income', icon: PieChart, label: 'Income Break-up', description: 'Income by head & doctor, OPD + IPD', perm: 'analytics' },
+        { path: '/billing/services', icon: BookOpen, label: 'OPD Service Accounts', description: 'Service register, collections, tax & receivables', perm: 'analytics' },
       ],
     },
     {

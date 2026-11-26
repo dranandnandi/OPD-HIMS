@@ -27,7 +27,7 @@ import { sendNotificationForEvent } from "./UserNotificationService";
 
 // ───────────────────── HIMS Supabase Edge Functions (direct) ─────────────────────
 const HIMS_SUPABASE_URL =
-  process.env.HIMS_SUPABASE_URL || "https://nxbzrpmlnlvknmutyher.supabase.co";
+  process.env.HIMS_SUPABASE_URL || "https://clinic.anprohealthtech.com";
 const HIMS_BOT_SECRET = process.env.HIMS_BOT_SECRET || "";
 const HIMS_SUPABASE_AUTH_KEY =
   process.env.HIMS_SUPABASE_ANON_KEY ||

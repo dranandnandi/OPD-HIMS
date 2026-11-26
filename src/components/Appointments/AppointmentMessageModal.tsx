@@ -42,7 +42,7 @@ const AppointmentMessageModal: React.FC<AppointmentMessageModalProps> = ({ appoi
     try {
       const whatsappApi = new WhatsAppAPI();
       
-      const status = await whatsappApi.getStatus({}, {
+      const status = await whatsappApi.getSenderStatus({
         userId: user.id,
         clinicId: user.clinicId
       });

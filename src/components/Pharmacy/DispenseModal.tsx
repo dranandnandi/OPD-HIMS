@@ -17,10 +17,11 @@ import { pharmacyService, DispenseItemInput } from '../../services/pharmacyServi
 import { PharmacyBillLineInput } from '../../services/billingService';
 import { pharmacyInvoiceService } from '../../services/pharmacyInvoiceService';
 import { useAuth } from '../Auth/useAuth';
-import { computeGstLine, sumGstLines, groupByRate, GST_RATES, inr, round2 } from '../../utils/gst';
+import { sumGstLines, groupByRate, GST_RATES, inr, round2 } from '../../utils/gst';
 import { packSpec, toStockUnits, toDispenseUnits, unitRate, round3, fmtQty, stockDisplay } from '../../utils/packUnits';
-import { resolveDispensePrice } from '../../utils/dispensePrice';
-import { noSaleDiscount, saleDiscountPercent, updateSaleDiscount } from '../../utils/saleDiscount';
+import { resolveDispensePrice, computeRetailMedicineLine, retailPriceError } from '../../utils/dispensePrice';
+import { applyOverallDiscount } from '../../utils/overallDiscount';
+import { noSaleDiscount, saleDiscountPercent, saleDiscountAmount, updateSaleDiscount } from '../../utils/saleDiscount';
 
 interface DispenseModalProps {
   /** The OPD visit being dispensed against. Omit for an over-the-counter sale. */
@@ -47,6 +48,8 @@ interface DispenseLine {
   /** MRP of one stocked unit — the whole pack, as printed on it. */
   unitPrice: number;
   discountPercent: number;
+  discountType?: 'percent' | 'amount';
+  discountAmount?: number;
   applySaleDiscount: boolean;
   gstRate: number;
   originalPrescriptionName?: string;
@@ -78,6 +81,8 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
   const [collectNow, setCollectNow] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [notes, setNotes] = useState('');
+  const [overallDiscountType, setOverallDiscountType] = useState<'amount' | 'percent'>('amount');
+  const [overallDiscountValue, setOverallDiscountValue] = useState(0);
   const [controlled, setControlled] = useState<ControlledSaleDetails>({
     patientName: patient?.name?.startsWith('Customer ') ? '' : patient?.name || '', patientAddress: patient?.address || '',
     prescriberName: visit?.doctor?.name || '', prescriberAddress: visit?.doctor ? user?.clinic?.address || '' : '',
@@ -183,13 +188,14 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
     const billedQty = round3(entered);
     const billedUnitLabel = loose ? spec.dispenseUnit : spec.stockUnit;
     const billedRate = unitRate(line.unitPrice, spec.packSize, loose);
-    const tax = computeGstLine({
+    const tax = computeRetailMedicineLine({
       quantity: entered,
-      unitPrice: billedRate,
+      packPrice: line.unitPrice,
+      packSize: spec.packSize,
+      sellLoose: loose,
       discountPercent: saleDiscountPercent(line),
+      discountAmount: saleDiscountAmount(line),
       gstRate: line.gstRate,
-      priceIncludesGst: pricesIncludeGst,
-      interstate: false
     });
     return { spec, loose, entered, stockQty, dispenseQty, billedQty, billedUnitLabel, billedRate, tax };
   };
@@ -356,11 +362,17 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
   // Tax per line + invoice totals, recomputed on every edit
   const computed = useMemo(() => {
     const valid = lines.filter(l => l.medicineId && l.quantity > 0);
-    const results = valid.map(l => ({ line: l, tax: lineMath(l).tax }));
+    const overall = applyOverallDiscount(valid.map(l => ({ ...lineMath(l).tax, gstRate: l.gstRate })), { overallDiscountType, overallDiscountValue });
+    const results = valid.map((line, index) => ({ line, tax: overall.lines[index] }));
     const totals = sumGstLines(results.map(r => r.tax), false);
     const byRate = groupByRate(results.map(r => ({ ...r.tax, gstRate: r.line.gstRate })));
-    return { results, totals, byRate };
-  }, [lines, medicines, pricesIncludeGst]);
+    return { results, totals, byRate, overall };
+  }, [lines, medicines, pricesIncludeGst, overallDiscountType, overallDiscountValue]);
+
+  const pricedLineMath = (line: DispenseLine) => {
+    const base = lineMath(line);
+    return { ...base, tax: computed.results.find(r => r.line === line)?.tax ?? { ...base.tax, overallDiscountAmount: 0 } };
+  };
 
   const validate = (): DispenseLine[] | null => {
     if (!user) {
@@ -375,6 +387,11 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
     for (const l of valid) {
       const medicine = medicines.find(m => m.id === l.medicineId);
       const batch = batches.find(b => b.id === l.batchId);
+      const priceError = retailPriceError(l.unitPrice, batch?.mrp);
+      if (priceError) {
+        alert(`${medicine?.name || 'Medicine'}: ${priceError}`);
+        return null;
+      }
       if ((l.batchId && !batch) || expiryStatus(l.batchId ? batch?.expiryDate : medicine?.expiryDate).kind === 'expired') {
         alert(`The selected stock for ${medicine?.name || 'this medicine'} has expired or is no longer available. Select an unexpired batch.`);
         return null;
@@ -406,7 +423,7 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
     valid.map(l => {
       const m = medicines.find(x => x.id === l.medicineId);
       const b = batches.find(x => x.id === l.batchId);
-      const { spec, stockQty, billedQty, billedUnitLabel, billedRate, tax: t } = lineMath(l);
+      const { spec, stockQty, billedQty, billedUnitLabel, billedRate, tax: t } = pricedLineMath(l);
       return {
         controlledSaleDetails: m?.isNrx || m?.isScheduleH1 ? { ...controlled, prescriptionVerified: prescriptionChecked } : undefined,
         visitId: visit?.id ?? null,
@@ -461,7 +478,7 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
     const billLines: PharmacyBillLineInput[] = valid.map(l => {
       const m = medicines.find(x => x.id === l.medicineId)!;
       const b = batches.find(x => x.id === l.batchId);
-      const { spec, stockQty, billedQty, billedUnitLabel, billedRate, tax: t } = lineMath(l);
+      const { spec, stockQty, billedQty, billedUnitLabel, billedRate, tax: t } = pricedLineMath(l);
       return {
         medicineId: m.id,
         itemName: [m.name, m.strength].filter(Boolean).join(' '),
@@ -477,7 +494,9 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
         hsnCode: m.hsnCode,
         gstRate: l.gstRate,
         discountAmount: t.discount,
-        saleDiscountPercent: saleDiscountPercent(l),
+        saleDiscountPercent: l.discountType === 'amount' ? undefined : saleDiscountPercent(l),
+        overallDiscountAmount: t.overallDiscountAmount,
+        discountType: l.discountType ?? 'percent',
         taxableAmount: t.taxable,
         cgstAmount: t.cgst,
         sgstAmount: t.sgst,
@@ -493,6 +512,7 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
         patientId: patient.id,
         visitId: visit?.id ?? null,
         lines: billLines,
+        overallDiscountType, overallDiscountValue, overallDiscountAmount: computed.overall.discountAmount,
         totals: {
           discount: totals.discount,
           taxable: totals.taxable,
@@ -906,17 +926,30 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
                           <input type="checkbox" checked={line.applySaleDiscount}
                             onChange={(e) => updateLine(index, { applySaleDiscount: e.target.checked })}
                             aria-label={`Apply customer discount for ${medicine?.name || 'this medicine'}`} />
-                          Sale discount %
+                          Sale discount
                         </label>
-                        <input
-                          type="number" min="0" max="100" step="0.5" value={line.discountPercent}
+                        <select
+                          value={line.discountType ?? 'percent'}
                           disabled={!line.applySaleDiscount}
-                          aria-label={`Customer discount percentage for ${medicine?.name || 'this medicine'}`}
+                          aria-label={`Customer discount type for ${medicine?.name || 'this medicine'}`}
+                          onChange={(e) => updateLine(index, { discountType: e.target.value as 'percent' | 'amount', discountPercent: 0, discountAmount: 0 })}
+                          className="w-full px-1 py-1 mb-1 border border-gray-300 rounded text-xs disabled:bg-gray-100"
+                        >
+                          <option value="percent">Percent (%)</option>
+                          <option value="amount">Amount (₹)</option>
+                        </select>
+                        <input
+                          type="number" min="0" max={line.discountType === 'amount' ? line.quantity * billedRate : 100} step="0.01"
+                          value={line.discountType === 'amount' ? line.discountAmount || 0 : line.discountPercent}
+                          disabled={!line.applySaleDiscount}
+                          aria-label={`Customer discount ${line.discountType === 'amount' ? 'amount' : 'percentage'} for ${medicine?.name || 'this medicine'}`}
                           onWheel={(e) => e.currentTarget.blur()}
-                          onChange={(e) => updateLine(index, { discountPercent: parseFloat(e.target.value) || 0 })}
+                          onChange={(e) => updateLine(index, line.discountType === 'amount'
+                            ? { discountAmount: Math.min(line.quantity * billedRate, parseFloat(e.target.value) || 0) }
+                            : { discountPercent: parseFloat(e.target.value) || 0 })}
                           className="w-full px-2 py-1 border border-gray-300 rounded text-sm focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100 disabled:text-gray-500"
                         />
-                        <p className="text-[11px] text-gray-500 mt-0.5">Customer discount only</p>
+                        <p className="text-[11px] text-gray-500 mt-0.5">{line.discountType === 'amount' ? 'Amount for this entire line' : 'Customer discount only'}</p>
                       </div>
 
                       <div>
@@ -1008,7 +1041,24 @@ const DispenseModal: React.FC<DispenseModalProps> = ({ visit, patient: patientPr
               )}
               <div className="space-y-1">
                 <div className="flex justify-between"><span>Gross</span><span>{inr(totals.gross)}</span></div>
-                {totals.discount > 0 && <div className="flex justify-between text-green-700"><span>Customer discount</span><span>- {inr(totals.discount)}</span></div>}
+                {totals.discount - computed.overall.discountAmount > 0 && <div className="flex justify-between text-green-700"><span>Item discounts</span><span>- {inr(totals.discount - computed.overall.discountAmount)}</span></div>}
+                <div className="flex justify-between"><span>Subtotal after item discounts</span><span>{inr(computed.overall.subtotal)}</span></div>
+                <div className="border-t border-gray-200 pt-2 space-y-2">
+                  <label className="block text-xs text-gray-600" htmlFor="pharmacy-overall-discount">Overall bill discount</label>
+                  <div className="flex gap-2">
+                    <select value={overallDiscountType} aria-label="Overall bill discount type"
+                      onChange={e => { setOverallDiscountType(e.target.value as 'amount' | 'percent'); setOverallDiscountValue(0); }}
+                      className="border border-gray-300 rounded px-2 py-1 text-sm">
+                      <option value="amount">Amount (₹)</option><option value="percent">Percent (%)</option>
+                    </select>
+                    <input id="pharmacy-overall-discount" type="number" min="0" step="0.01" value={overallDiscountValue}
+                      max={overallDiscountType === 'percent' ? 100 : computed.overall.subtotal}
+                      onChange={e => setOverallDiscountValue(Math.max(0, Math.min(overallDiscountType === 'percent' ? 100 : computed.overall.subtotal, Number(e.target.value) || 0)))}
+                      className="border border-gray-300 rounded px-2 py-1 text-sm w-28" />
+                  </div>
+                  <p className="text-xs text-gray-500">Split proportionally across items; shown once on the invoice.</p>
+                  {computed.overall.discountAmount > 0 && <div className="flex justify-between text-green-700"><span>Overall discount</span><span>- {inr(computed.overall.discountAmount)}</span></div>}
+                </div>
                 <div className="flex justify-between"><span>Taxable value</span><span>{inr(totals.taxable)}</span></div>
                 {!compositionScheme && (
                   <div className="flex justify-between"><span>GST (CGST + SGST)</span><span>{inr(round2(totals.cgst + totals.sgst))}</span></div>
