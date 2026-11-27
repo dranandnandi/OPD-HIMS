@@ -61,7 +61,7 @@ const ClinicSettings: React.FC = () => {
     { id: 'homevisit', label: 'Home Visit', duration: 45, color: '#F59E0B', feeType: 'custom', customFee: 500 }
   ]);
 
-  const [waitingSequenceEnabled, setWaitingSequenceEnabled] = useState(false);
+  const [waitingSequenceEnabled, setWaitingSequenceEnabled] = useState(true);
   const [saveVoiceRecordings, setSaveVoiceRecordings] = useState(false);
   const [ipdEnabled, setIpdEnabled] = useState(false);
   const [ipdSaving, setIpdSaving] = useState(false);

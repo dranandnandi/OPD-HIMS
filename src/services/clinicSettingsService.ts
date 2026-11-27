@@ -103,7 +103,7 @@ const convertDatabaseClinicSetting = (dbSetting: DatabaseClinicSetting): ClinicS
   appointmentTypes: dbSetting.appointment_types,
   clinicTier: (dbSetting.clinic_tier as 'basic' | 'silver' | 'gold') ?? 'silver',
   ipdEnabled: dbSetting.ipd_enabled ?? false,
-  waitingSequenceEnabled: dbSetting.waiting_sequence_enabled ?? false,
+  waitingSequenceEnabled: dbSetting.waiting_sequence_enabled ?? true,
   saveVoiceRecordings: dbSetting.save_voice_recordings ?? false,
   labTestIntegrationEnabled: dbSetting.lab_test_integration_enabled ?? false,
   limsApiUrl: dbSetting.lims_api_url,
@@ -374,7 +374,8 @@ export const clinicSettingsService = {
         enableSimpleThankYou: true,
         enableAiThankYou: true,
         enableGmbLinkOnly: true,
-        gmbLink: ''
+        gmbLink: '',
+        waitingSequenceEnabled: true
       };
 
       settings = await this.createClinicSettings(defaultSettings);

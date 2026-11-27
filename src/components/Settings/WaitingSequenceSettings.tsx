@@ -64,7 +64,7 @@ const WaitingSequenceSettings: React.FC = () => {
   const checkEnabled = async () => {
     try {
       const settings = await clinicSettingsService.getOrCreateClinicSettings();
-      setFeatureEnabled(settings?.waitingSequenceEnabled ?? false);
+      setFeatureEnabled(settings?.waitingSequenceEnabled ?? true);
     } catch {
       setFeatureEnabled(false);
     }
